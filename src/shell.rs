@@ -235,3 +235,42 @@ pub fn clipboard_get(owner: HWND) -> Option<(Vec<PathBuf>, bool)> {
 pub fn reveal(path: &Path) {
     run_verb("open", "explorer.exe", &format!("/select,\"{}\"", path.display()));
 }
+
+/// Текст из буфера обмена.
+pub fn clipboard_text(owner: HWND) -> Option<String> {
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe {
+        if OpenClipboard(owner) == 0 {
+            return None;
+        }
+        let h = GetClipboardData(CF_UNICODETEXT);
+        let mut out = None;
+        if !h.is_null() {
+            let p = GlobalLock(h) as *const u16;
+            if !p.is_null() {
+                let max = GlobalSize(h) / 2;
+                let buf = std::slice::from_raw_parts(p, max.min(4096));
+                out = Some(from_wide(buf));
+                GlobalUnlock(h);
+            }
+        }
+        CloseClipboard();
+        out
+    }
+}
+
+/// Адрес сайта из буфера. Только http и https, без пробелов.
+pub fn clipboard_link(owner: HWND) -> Option<String> {
+    let text = clipboard_text(owner)?;
+    let t = text.trim();
+    if t.is_empty() || t.contains(char::is_whitespace) || !t.contains('.') || t.contains('\\') {
+        return None;
+    }
+    if t.starts_with("http://") || t.starts_with("https://") {
+        Some(t.to_string())
+    } else if t.contains(':') {
+        None
+    } else {
+        Some(format!("https://{t}"))
+    }
+}

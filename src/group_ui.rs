@@ -1,0 +1,140 @@
+//! Горизонтальное меню мини-группы: белое, цветное или тёмное.
+use crate::draw::{circle, fill, rrect, solid, stroke};
+use crate::glyphs::line_icon;
+use crate::ui::{Align, Canvas, Fonts};
+use tiny_skia::*;
+
+pub const PAD: f32 = 16.0;
+pub const H: f32 = 84.0;
+const LEAD: f32 = 84.0;
+pub const CELL: f32 = 70.0;
+pub const STYLES: [&str; 3] = ["Белый", "Красный", "Тёмный"];
+const RED: [u8; 3] = [204, 22, 48];
+
+pub enum Picture<'a> {
+    Glyph(usize),
+    Image(&'a Pixmap),
+}
+
+pub struct Cell<'a> {
+    pub picture: Picture<'a>,
+    pub label: String,
+}
+
+pub fn width(n: usize) -> f32 {
+    LEAD + CELL * n as f32 + 14.0
+}
+
+/// Левый край ячейки `i` внутри окна.
+pub fn cell_x(i: f32) -> f32 {
+    PAD + LEAD + CELL * i
+}
+
+pub enum Hit { Lead, Cell(usize), Nothing }
+
+pub fn hit(n: usize, x: f32, y: f32) -> Hit {
+    if y < PAD || y > PAD + H {
+        return Hit::Nothing;
+    }
+    if x >= PAD && x < PAD + LEAD {
+        return Hit::Lead;
+    }
+    let i = (x - cell_x(0.0)) / CELL;
+    if i >= 0.0 && (i as usize) < n { Hit::Cell(i as usize) } else { Hit::Nothing }
+}
+
+fn draw_picture(cv: &mut Canvas, p: &Picture, cx: f32, cy: f32, size: f32, color: [u8; 3]) {
+    let s = cv.s;
+    let side = (size * s).round().max(1.0);
+    let (x, y) = ((cx * s - side / 2.0).round(), (cy * s - side / 2.0).round());
+    let pp = PixmapPaint { quality: FilterQuality::Bicubic, ..PixmapPaint::default() };
+    match p {
+        Picture::Glyph(g) => {
+            let ic = line_icon(*g, side as u32, color);
+            cv.pm.draw_pixmap(x as i32, y as i32, ic.as_ref(), &pp, Transform::identity(), None);
+        }
+        Picture::Image(img) => {
+            let k = side / img.width().max(img.height()) as f32;
+            cv.pm.draw_pixmap(0, 0, (*img).as_ref(), &pp, Transform::from_row(k, 0.0, 0.0, k, x, y), None);
+        }
+    }
+}
+
+/// `open` — 0..1, насколько меню выехало; `glow` — положение подсветки (в ячейках) и её яркость.
+pub fn render(s: f32, style: usize, fonts: &Fonts, lead: &Picture, cells: &[Cell], glow: (f32, f32), open: f32, from_right: bool) -> Pixmap {
+    let full = width(cells.len());
+    let pm = Pixmap::new(((full + PAD * 2.0) * s).round() as u32, ((H + PAD * 2.0) * s).round() as u32).unwrap();
+    let mut cv = Canvas { pm, s, fonts };
+    let ts = Transform::from_scale(s, s);
+
+    let (bg, ink, accent): ([u8; 3], [u8; 3], [u8; 3]) = match style {
+        1 => (RED, [255, 255, 255], [255, 255, 255]),
+        2 => ([42, 42, 44], [225, 224, 228], [222, 40, 62]),
+        _ => ([253, 252, 253], [46, 44, 50], RED),
+    };
+    // пилюля «выезжает» из своей кнопки
+    let e = 1.0 - (1.0 - open.clamp(0.0, 1.0)).powi(3);
+    let w = H + (full - H) * e;
+    let x0 = if from_right { PAD + full - w } else { PAD };
+    for n in (1..=12).rev() {
+        let g = n as f32;
+        fill(&mut cv.pm, &rrect(x0 - g, PAD - g + 6.0, w + g * 2.0, H + g * 2.0, H / 2.0 + g), &solid(40, 8, 24, 5), ts);
+    }
+    let body = rrect(x0, PAD, w, H, H / 2.0);
+    fill(&mut cv.pm, &body, &solid(bg[0], bg[1], bg[2], 255), ts);
+
+    let visible = |from: f32, to: f32| from >= x0 - 1.0 && to <= x0 + w + 1.0;
+    let (pos, power) = glow;
+    if power > 0.01 && e >= 1.0 {
+        let x = cell_x(pos);
+        match style {
+            // белая и красная: плитка под пунктом
+            0 => {
+                fill(&mut cv.pm, &rrect(x + 4.0, PAD + 8.0, CELL - 8.0, H - 16.0, 18.0), &solid(204, 22, 48, (26.0 * power) as u8), ts);
+            }
+            1 => {
+                fill(&mut cv.pm, &rrect(x + 3.0, PAD + 6.0, CELL - 6.0, H - 12.0, 20.0), &solid(0, 0, 0, (38.0 * power) as u8), ts);
+            }
+            // тёмная: красная волна, обтекающая пункт
+            _ => {
+                let (top, bot) = (PAD + 6.0, PAD + H - 7.0);
+                let mut p = PathBuilder::new();
+                p.move_to((x - 30.0).max(PAD + LEAD - 10.0), bot);
+                p.cubic_to(x + 6.0, bot, x - 2.0, top, x + CELL / 2.0, top);
+                p.cubic_to(x + CELL + 2.0, top, x + CELL - 6.0, bot, (x + CELL + 30.0).min(PAD + full - 20.0), bot);
+                if let Some(path) = p.finish() {
+                    stroke(&mut cv.pm, &path, &solid(222, 40, 62, (255.0 * power) as u8), 2.0, ts);
+                }
+            }
+        }
+        if style != 2 {
+            cv.dot(x + CELL / 2.0, PAD + H - 11.0, 2.6, [accent[0], accent[1], accent[2], (255.0 * power) as u8]);
+        }
+    }
+
+    // круглая кнопка группы
+    let lx = if from_right { PAD + full - w } else { PAD };
+    let (cx, cy) = (lx + H / 2.0, PAD + H / 2.0);
+    let (disc, mark) = match style {
+        1 => ([255, 255, 255], RED),
+        2 => ([52, 51, 54], [222, 40, 62]),
+        _ => (RED, [255, 255, 255]),
+    };
+    fill(&mut cv.pm, &circle(cx, cy + 2.0, 31.0), &solid(0, 0, 0, 40), ts);
+    fill(&mut cv.pm, &circle(cx, cy, 30.0), &solid(disc[0], disc[1], disc[2], 255), ts);
+    draw_picture(&mut cv, lead, cx, cy, 28.0, mark);
+
+    for (i, c) in cells.iter().enumerate() {
+        let x = cell_x(i as f32);
+        if !visible(x, x + CELL) {
+            continue;
+        }
+        let near = (1.0 - (pos - i as f32).abs()).max(0.0) * power;
+        let lift = 2.0 * near;
+        let color = if style == 2 && near > 0.5 { accent } else { ink };
+        draw_picture(&mut cv, &c.picture, x + CELL / 2.0, PAD + 33.0 - lift, 24.0, color);
+        let label = cv.fit(&c.label, 11.0, false, CELL - 8.0);
+        cv.text(&label, x + CELL / 2.0, PAD + 58.0 - lift, 11.0, false, ink, Align::Center);
+    }
+    cv.pm
+}

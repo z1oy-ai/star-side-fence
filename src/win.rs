@@ -1,6 +1,7 @@
 use crate::config::{Anim, Config, Theme};
 use crate::items::{self, Item, Kind};
-use crate::{draw, folder, settings, shell};
+use crate::ui::View;
+use crate::{draw, folder, group, settings, shell};
 use std::rc::Rc;
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
@@ -44,42 +45,63 @@ fn data_file(name: &str) -> Option<std::path::PathBuf> {
     std::env::var_os("APPDATA").map(|d| std::path::Path::new(&d).join(name))
 }
 
-/// Своя кнопка вместе с уже загруженной картинкой.
-struct Loaded {
-    item: Item,
-    image: Option<tiny_skia::Pixmap>,
+/// Кнопка вместе с уже загруженной картинкой.
+pub struct Loaded {
+    pub item: Item,
+    pub image: Option<tiny_skia::Pixmap>,
+    pub children: Vec<Loaded>,
 }
 
 fn load(item: Item) -> Loaded {
-    let custom = (!item.icon.is_empty()).then(|| shell::load_image(&item.icon)).flatten();
+    let own = !item.icon.is_empty() && item.glyph().is_none();
+    let custom = own.then(|| shell::load_image(&item.icon)).flatten();
     let image = custom.or_else(|| match item.kind {
-        Kind::Folder => None, // белый значок папки в стиле панели
-        Kind::File => shell::load_image(&item.path).or_else(|| shell::system_icon(&item.path, false, 64)),
+        Kind::File if item.glyph().is_none() => {
+            shell::load_image(&item.path).or_else(|| shell::system_icon(&item.path, false, 64))
+        }
+        _ => None,
     });
-    Loaded { item, image }
+    let children = item.children.iter().cloned().map(load).collect();
+    Loaded { item, image, children }
 }
 
-fn loaded() -> Rc<Vec<Loaded>> {
+pub fn loaded() -> Rc<Vec<Loaded>> {
     if let Some(v) = ITEMS.with_borrow(|v| v.clone()) {
         return v;
     }
     let text = data_file("sidebar_items.txt").and_then(|f| std::fs::read_to_string(f).ok());
-    let v = Rc::new(items::from_text(&text.unwrap_or_default()).into_iter().map(load).collect::<Vec<_>>());
+    let list = text.map_or_else(items::defaults, |t| items::from_text(&t));
+    let v = Rc::new(list.into_iter().map(load).collect::<Vec<_>>());
     ITEMS.set(Some(v.clone()));
     v
 }
 
 fn count() -> usize {
-    draw::BUILTIN + loaded().len()
+    1 + loaded().len()
 }
 
 pub fn items() -> Vec<Item> {
     loaded().iter().map(|l| l.item.clone()).collect()
 }
 
+/// Картинки для строк списка в настройках; в редакторе группы последней идёт её значок.
+pub fn images(view: View) -> Vec<Option<tiny_skia::Pixmap>> {
+    let all = loaded();
+    match view {
+        View::Group(g) => all.get(g).map_or_else(Vec::new, |l| {
+            l.children.iter().map(|c| c.image.clone()).chain([l.image.clone()]).collect()
+        }),
+        _ => all.iter().map(|l| l.image.clone()).collect(),
+    }
+}
+
 pub fn set_items(list: Vec<Item>) {
     if let Some(f) = data_file("sidebar_items.txt") {
         let _ = std::fs::write(f, items::to_text(&list));
+    }
+    unsafe {
+        group::close();
+        folder::close();
     }
     ITEMS.set(Some(Rc::new(list.into_iter().map(load).collect())));
     set_config(config(), false); // пересчитать размер и перерисовать
@@ -88,7 +110,7 @@ pub fn set_items(list: Vec<Item>) {
 
 pub fn add_item(item: Item) {
     let mut list = items();
-    if list.len() < items::MAX_CUSTOM {
+    if list.len() < items::MAX_ITEMS {
         list.push(item);
         set_items(list);
     }
@@ -180,7 +202,7 @@ pub fn run_verb(verb: &str, target: &str, args: &str) -> bool {
     r as isize > 32
 }
 
-fn action(i: usize) {
+fn builtin(i: usize) {
     match i {
         1 => {
             shell("https://calendar.google.com");
@@ -198,6 +220,28 @@ fn action(i: usize) {
             shell("taskmgr.exe");
         }
         _ => {}
+    }
+}
+
+/// Запускает кнопку (не группу). `at` — где она на экране.
+pub unsafe fn launch(item: &Item, at: RECT) {
+    let in_app = config().in_app;
+    match item.kind {
+        Kind::Builtin => match item.builtin() {
+            // встроенный «Проводник» тоже слушается настройки
+            Some(3) if in_app => {
+                if let Some(home) = std::env::var_os("USERPROFILE") {
+                    folder::toggle(home.into(), at);
+                }
+            }
+            Some(n) => builtin(n),
+            None => {}
+        },
+        Kind::Folder if in_app && std::path::Path::new(&item.path).is_dir() => folder::toggle((&item.path).into(), at),
+        Kind::Folder | Kind::File | Kind::Link => {
+            shell(&item.path);
+        }
+        Kind::Group => {}
     }
 }
 
@@ -268,11 +312,22 @@ pub unsafe fn bitmap(pm: &tiny_skia::Pixmap) -> Option<(HDC, HBITMAP, HGDIOBJ)> 
 
 unsafe fn repaint(hwnd: HWND, st: &State) {
     let c = config();
-    let custom = loaded();
-    let mut faces: Vec<draw::Face> = (0..draw::BUILTIN).map(draw::Face::Glyph).collect();
-    faces.extend(custom.iter().map(|l| match &l.image {
-        Some(img) => draw::Face::Image(img),
-        None => draw::Face::Glyph(if l.item.kind == Kind::Folder { 3 } else { 5 }),
+    let all = loaded();
+    let mut faces = vec![draw::Face::Glyph(0)];
+    faces.extend(all.iter().map(|l| {
+        if let Some(n) = l.item.glyph() {
+            draw::Face::Line(n)
+        } else if let Some(img) = &l.image {
+            draw::Face::Image(img)
+        } else if let Some(n) = l.item.builtin() {
+            draw::Face::Glyph(n)
+        } else {
+            match l.item.kind {
+                Kind::Folder => draw::Face::Glyph(3),
+                Kind::File => draw::Face::Glyph(5),
+                _ => draw::Face::Line(crate::ui::default_glyph(&l.item)),
+            }
+        }
     }));
     let pm = draw::render(st.scale, &draw::Frame {
         faces: &faces,
@@ -286,7 +341,12 @@ unsafe fn repaint(hwnd: HWND, st: &State) {
         hover: st.glow,
         pressed: st.pressed,
     });
-    if let Some((mem, bmp, old)) = bitmap(&pm) {
+    present(hwnd, &pm);
+}
+
+/// Показывает картинку в «слоёном» окне с прозрачностью.
+pub unsafe fn present(hwnd: HWND, pm: &tiny_skia::Pixmap) {
+    if let Some((mem, bmp, old)) = bitmap(pm) {
         let size = SIZE { cx: pm.width() as i32, cy: pm.height() as i32 };
         let src = POINT { x: 0, y: 0 };
         let blend = BLENDFUNCTION {
@@ -347,52 +407,70 @@ unsafe fn anchor(hwnd: HWND, i: usize) -> RECT {
     }
 }
 
-unsafe fn open_custom(hwnd: HWND, i: usize) {
-    let list = items();
-    let Some(item) = list.get(i - draw::BUILTIN) else { return };
-    if item.kind == Kind::Folder && config().in_app && std::path::Path::new(&item.path).is_dir() {
-        folder::toggle((&item.path).into(), anchor(hwnd, i));
-    } else {
-        folder::close();
-        shell(&item.path);
+unsafe fn star_menu(hwnd: HWND) {
+    let mut list = vec![(1, "Настройки")];
+    if loaded().len() < items::MAX_ITEMS {
+        list.extend([(2, "Новая мини-группа"), (3, "Добавить папку"), (4, "Добавить программу или файл")]);
     }
-}
-
-unsafe fn pick_and_add(owner: HWND, kind: Kind) {
-    let path = match kind {
-        Kind::Folder => shell::pick_folder(owner),
-        Kind::File => shell::pick_file(owner, false),
-    };
-    if let Some(path) = path {
-        add_item(Item { kind, path, icon: String::new() });
-    }
-}
-
-unsafe fn custom_menu(hwnd: HWND, n: usize) {
-    let mut list = items();
-    let Some(item) = list.get(n).cloned() else { return };
-    let mut entries = vec![(1, "Сменить значок"), (2, "Значок по умолчанию"), (3, "Показать в проводнике"), (4, "Убрать с панели")];
-    if item.kind == Kind::File {
-        entries.insert(0, (5, "Открыть от имени администратора"));
-    }
-    match popup(hwnd, &entries) {
-        1 => {
-            if let Some(icon) = shell::pick_file(hwnd, true) {
-                list[n].icon = icon;
-                set_items(list);
+    list.push((5, "Закрыть"));
+    match popup(hwnd, &list) {
+        1 => settings::open(),
+        2 => {
+            let index = loaded().len();
+            let mut g = Item::new(Kind::Group, "");
+            g.icon = "glyph:23".into();
+            add_item(g);
+            settings::open_group(index);
+        }
+        3 => {
+            if let Some(path) = shell::pick_folder(hwnd) {
+                add_item(Item::new(Kind::Folder, path));
             }
         }
-        2 => {
-            list[n].icon.clear();
-            set_items(list);
-        }
-        3 => shell::reveal(std::path::Path::new(&item.path)),
         4 => {
-            list.remove(n);
-            set_items(list);
+            if let Some(path) = shell::pick_file(hwnd, false) {
+                add_item(Item::new(Kind::File, path));
+            }
         }
         5 => {
-            run_verb("runas", &item.path, "");
+            DestroyWindow(hwnd);
+        }
+        _ => {}
+    }
+}
+
+unsafe fn item_menu(hwnd: HWND, n: usize) {
+    let mut list = items();
+    let Some(item) = list.get(n).cloned() else { return };
+    let admin = (1, "Открыть от имени администратора");
+    let mut entries = match (item.kind, item.builtin()) {
+        (Kind::Group, _) => vec![(2, "Настроить группу")],
+        (Kind::File, _) => vec![admin, (3, "Показать в проводнике")],
+        (Kind::Folder, _) => vec![(3, "Показать в проводнике")],
+        (_, Some(3)) => vec![admin],
+        (_, Some(4)) => vec![admin, (4, "Настройки")],
+        _ => vec![],
+    };
+    entries.extend([(5, "Изменить значок"), (6, "Убрать с панели")]);
+    match popup(hwnd, &entries) {
+        1 => match item.builtin() {
+            Some(3) => {
+                run_verb("runas", "explorer.exe", "/separate,");
+            }
+            Some(4) => {
+                run_verb("runas", "taskmgr.exe", "");
+            }
+            _ => {
+                run_verb("runas", &item.path, "");
+            }
+        },
+        2 => settings::open_group(n),
+        3 => shell::reveal(std::path::Path::new(&item.path)),
+        4 => settings::open(),
+        5 => settings::open_picker((None, n)),
+        6 => {
+            list.remove(n);
+            set_items(list);
         }
         _ => {}
     }
@@ -468,15 +546,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             }
             match clicked {
-                Some(0) => folder::close(),
-                // встроенный «Проводник» тоже слушается настройки
-                Some(3) if config().in_app => {
-                    if let Some(home) = std::env::var_os("USERPROFILE") {
-                        folder::toggle(home.into(), anchor(hwnd, 3));
+                Some(0) => {
+                    group::close();
+                    folder::close();
+                }
+                Some(i) => {
+                    let all = loaded();
+                    if let Some(l) = all.get(i - 1) {
+                        let at = anchor(hwnd, i);
+                        if l.item.kind == Kind::Group {
+                            folder::close();
+                            group::toggle(i - 1, at);
+                        } else {
+                            group::close();
+                            launch(&l.item, at);
+                        }
                     }
                 }
-                Some(i) if i >= draw::BUILTIN => open_custom(hwnd, i),
-                Some(i) => action(i),
                 None => {}
             }
             0
@@ -512,39 +598,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             DragFinish(drop);
             for p in paths {
                 let kind = if p.is_dir() { Kind::Folder } else { Kind::File };
-                add_item(Item { kind, path: p.to_string_lossy().into_owned(), icon: String::new() });
+                add_item(Item::new(kind, p.to_string_lossy()));
             }
             0
         }
         WM_RBUTTONUP => {
             match STATE.with_borrow(|st| button_at(st, lp)) {
-                Some(i) if i >= draw::BUILTIN => custom_menu(hwnd, i - draw::BUILTIN),
-                Some(3) => {
-                    if popup(hwnd, &[(1, "Открыть от имени администратора")]) == 1 {
-                        run_verb("runas", "explorer.exe", "/separate,");
-                    }
-                }
-                Some(4) => match popup(hwnd, &[(1, "Открыть от имени администратора"), (2, "Настройки")]) {
-                    1 => {
-                        run_verb("runas", "taskmgr.exe", "");
-                    }
-                    2 => settings::open(),
-                    _ => {}
-                },
-                _ => {
-                    let mut list = vec![(1, "Закрыть")];
-                    if loaded().len() < items::MAX_CUSTOM {
-                        list.splice(0..0, [(2, "Добавить папку"), (3, "Добавить программу или файл")]);
-                    }
-                    match popup(hwnd, &list) {
-                        1 => {
-                            DestroyWindow(hwnd);
-                        }
-                        2 => pick_and_add(hwnd, Kind::Folder),
-                        3 => pick_and_add(hwnd, Kind::File),
-                        _ => {}
-                    }
-                }
+                Some(i) if i > 0 => item_menu(hwnd, i - 1),
+                _ => star_menu(hwnd),
             }
             0
         }

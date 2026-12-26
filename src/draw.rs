@@ -5,8 +5,8 @@ use tiny_skia::*;
 pub const PAD: f32 = 14.0; // поле под тень
 pub const W: f32 = 64.0;
 pub const H_CLOSED: f32 = 64.0;
-pub const BUILTIN: usize = 5;
-pub const MAX: usize = BUILTIN + crate::items::MAX_CUSTOM;
+pub const MAX: usize = 1 + crate::items::MAX_ITEMS;
+const LINE: usize = 100; // значки из набора идут после встроенных
 pub const BTN_R: f32 = 28.0;
 
 /// `step` — расстояние между центрами кнопок.
@@ -107,8 +107,11 @@ pub fn circle(x: f32, y: f32, r: f32) -> Path {
 }
 
 /// Значок в квадрате 28x28 с центром в (14, 14).
-fn icon(i: usize, s: f32) -> Pixmap {
+pub fn icon(i: usize, s: f32) -> Pixmap {
     let side = (28.0 * s).ceil() as u32;
+    if i >= LINE {
+        return crate::glyphs::line_icon(i - LINE, side, [255, 255, 255]);
+    }
     let mut pm = Pixmap::new(side, side).unwrap();
     let ts = Transform::from_scale(s, s);
     let white = solid(255, 255, 255, 255);
@@ -188,6 +191,7 @@ pub fn size(s: f32, n: usize, step: f32) -> (u32, u32) {
 #[derive(Clone, Copy)]
 pub enum Face<'a> {
     Glyph(usize),
+    Line(usize), // значок из набора
     Image(&'a Pixmap),
 }
 
@@ -294,6 +298,7 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
         }
         let (mut ic, glyph) = match f.faces[i] {
             Face::Glyph(g) => (icon(g, s * k.max(0.05)), true),
+            Face::Line(n) => (icon(LINE + n, s * k.max(0.05)), true),
             Face::Image(img) => (scaled(img, s * k.max(0.05)), false),
         };
         let mut opacity = alpha;

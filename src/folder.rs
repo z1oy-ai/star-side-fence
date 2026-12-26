@@ -329,7 +329,7 @@ unsafe fn context_menu(hwnd: HWND, hit: Hit) {
             }
             8 => {
                 let kind = if dir { Kind::Folder } else { Kind::File };
-                win::add_item(Item { kind, path: path.to_string_lossy().into_owned(), icon: String::new() });
+                win::add_item(Item::new(kind, path.to_string_lossy()));
             }
             _ => {}
         }

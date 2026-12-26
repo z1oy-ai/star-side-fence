@@ -4,10 +4,14 @@
 mod config;
 mod draw;
 mod folder_ui;
+mod glyphs;
+mod group_ui;
 mod items;
 mod ui;
 #[cfg(windows)]
 mod folder;
+#[cfg(windows)]
+mod group;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]
@@ -34,7 +38,7 @@ fn main() {
         if let Some(i) = hv {
             hover[i] = 1.0;
         }
-        let faces: Vec<draw::Face> = (0..draw::BUILTIN).map(draw::Face::Glyph).collect();
+        let faces: Vec<draw::Face> = (0..5).map(draw::Face::Glyph).collect();
         draw::render(S, &draw::Frame { faces: &faces, t, anim, dark, spin: true, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None })
     };
     let canvas = |w: u32, h: u32| {
@@ -91,19 +95,47 @@ fn main() {
     };
     let fonts = ui::Fonts { regular: font("dejavu/DejaVuSans.ttf"), bold: font("dejavu/DejaVuSans-Bold.ttf") };
     let cfg = config::Config::default();
-    for (dark, name, hv) in [(true, "settings-dark", Some(ui::Hit::Close)), (false, "settings-light", None)] {
-        ui::render(ui::W, ui::H, 1.25, dark, &cfg, 0, &[], hv, &fonts).save_png(format!("docs/{name}.png")).unwrap();
-    }
+    let link = |name: &str, glyph: usize| {
+        let mut i = items::Item::new(items::Kind::Link, "https://example.com");
+        i.name = name.into();
+        i.icon = format!("glyph:{glyph}");
+        i
+    };
+    let mut group = items::Item::new(items::Kind::Group, "");
+    group.name = "Мои сайты".into();
+    group.icon = "glyph:6".into();
+    group.children = vec![link("Главная", 0), link("Поиск", 1), link("Чаты", 3), link("Профиль", 4)];
+    let mut list = items::defaults();
+    list.push(group);
+    list.push(items::Item::new(items::Kind::Folder, "D:\\Игры"));
 
-    // вкладка «Кнопки» и окошко папки — тоже для README
-    let item = |kind, path: &str| items::Item { kind, path: path.into(), icon: String::new() };
-    let mine = [
-        item(items::Kind::Folder, "C:\\Users\\user\\Pictures\\Скриншоты"),
-        item(items::Kind::Folder, "D:\\Игры"),
-        item(items::Kind::File, "C:\\Program Files\\Steam\\steam.exe"),
-    ];
-    let app = config::Config { in_app: true, ..Default::default() };
-    ui::render(ui::W, ui::H, 1.25, true, &app, 1, &mine, None, &fonts).save_png("docs/settings-buttons.png").unwrap();
+    let shot = |name: &str, dark: bool, tab: usize, view: ui::View, hv: Option<ui::Hit>| {
+        let st = ui::State { tab, view, scroll: 0, items: &list, editing: None, drag: None };
+        ui::render(ui::W, ui::H, 1.25, dark, &cfg, &st, &[], hv, &fonts).save_png(format!("docs/{name}.png")).unwrap();
+    };
+    shot("settings-dark", true, 0, ui::View::Main, Some(ui::Hit::Close));
+    shot("settings-light", false, 0, ui::View::Main, None);
+    shot("settings-buttons", true, 1, ui::View::Main, Some(ui::Hit::Edit(4)));
+    shot("settings-group", false, 1, ui::View::Group(4), None);
+    shot("settings-icons", true, 1, ui::View::Picker((None, 4)), Some(ui::Hit::Glyph(6)));
+
+    // три цвета мини-группы
+    let cells = || -> Vec<group_ui::Cell> {
+        [("Главная", 0), ("Поиск", 1), ("Создать", 2), ("Чаты", 3), ("Сохранённое", 19)]
+            .iter()
+            .map(|&(l, g)| group_ui::Cell { picture: group_ui::Picture::Glyph(g), label: l.into() })
+            .collect()
+    };
+    let menus: Vec<Pixmap> = (0..3)
+        .map(|style| group_ui::render(1.5, style, &fonts, &group_ui::Picture::Glyph(6), &cells(), (0.0, 1.0), 1.0, false))
+        .collect();
+    let (mw, mh) = (menus[0].width(), menus[0].height());
+    let mut all = Pixmap::new(mw + 60, mh * 3 + 60).unwrap();
+    all.fill(Color::from_rgba8(251, 236, 240, 255));
+    for (i, m) in menus.iter().enumerate() {
+        all.draw_pixmap(30, 30 + (i as u32 * mh) as i32, m.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    }
+    all.save_png("docs/groups.png").unwrap();
     let entry = |name: &str, dir| folder_ui::Entry { name: name.into(), dir, icon: None };
     let list = [entry("Моды", true), entry("Скриншоты", true), entry("заметки.txt", false), entry("очень длинное название файла для проверки обрезки.docx", false)];
     folder_ui::render(1.25, true, &fonts, "Игры", true, &list, 0, folder_ui::Hit::Row(1)).save_png("docs/folder.png").unwrap();

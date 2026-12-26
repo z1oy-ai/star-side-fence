@@ -1,44 +1,143 @@
-//! Свои кнопки панели. Хранятся в %APPDATA%\sidebar_items.txt: «вид<TAB>путь<TAB>значок».
-pub const MAX_CUSTOM: usize = 8;
+//! Кнопки панели и мини-группы. Хранятся в %APPDATA%\sidebar_items.txt,
+//! строка: «уровень<TAB>вид<TAB>путь<TAB>значок<TAB>имя<TAB>стиль».
+pub const MAX_ITEMS: usize = 12; // кнопок на панели (не считая звезды)
+pub const MAX_GROUP: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Folder, File }
+pub enum Kind { Folder, File, Link, Builtin, Group }
+
+const KINDS: [(Kind, &str); 5] = [
+    (Kind::Folder, "folder"),
+    (Kind::File, "file"),
+    (Kind::Link, "link"),
+    (Kind::Builtin, "builtin"),
+    (Kind::Group, "group"),
+];
+
+/// Встроенные действия: номер значка и название.
+pub const BUILTINS: [(usize, &str); 4] = [(1, "Календарь"), (2, "Discord"), (3, "Проводник"), (4, "Диспетчер")];
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Item {
     pub kind: Kind,
-    pub path: String,
-    pub icon: String, // пусто — значок по умолчанию
+    pub path: String, // путь, адрес или номер встроенного действия
+    pub icon: String, // пусто, «glyph:N» или путь к картинке
+    pub name: String, // пусто — по пути
+    pub style: usize, // стиль меню мини-группы
+    pub children: Vec<Item>,
 }
 
 impl Item {
-    pub fn name(&self) -> &str {
-        let trimmed = self.path.trim_end_matches(['\\', '/']);
-        trimmed.rsplit(['\\', '/']).next().filter(|s| !s.is_empty()).unwrap_or(&self.path)
+    pub fn new(kind: Kind, path: impl Into<String>) -> Self {
+        Item { kind, path: path.into(), icon: String::new(), name: String::new(), style: 0, children: Vec::new() }
+    }
+
+    /// Номер встроенного действия (1..=4).
+    pub fn builtin(&self) -> Option<usize> {
+        (self.kind == Kind::Builtin)
+            .then(|| self.path.parse().ok())
+            .flatten()
+            .filter(|n| BUILTINS.iter().any(|b| b.0 == *n))
+    }
+
+    pub fn glyph(&self) -> Option<usize> {
+        self.icon.strip_prefix("glyph:")?.parse().ok()
+    }
+
+    pub fn title(&self) -> String {
+        if !self.name.is_empty() {
+            return self.name.clone();
+        }
+        if let Some(n) = self.builtin() {
+            return BUILTINS[n - 1].1.to_string();
+        }
+        match self.kind {
+            Kind::Group => "Группа".to_string(),
+            Kind::Link => {
+                let host = self.path.split("://").nth(1).unwrap_or(&self.path).split('/').next().unwrap_or("");
+                host.trim_start_matches("www.").to_string()
+            }
+            _ => {
+                let t = self.path.trim_end_matches(['\\', '/']);
+                let last = t.rsplit(['\\', '/']).next().filter(|s| !s.is_empty()).unwrap_or(&self.path);
+                let stem = last.rfind('.').filter(|&p| p > 0 && self.kind == Kind::File);
+                stem.map_or(last, |p| &last[..p]).to_string()
+            }
+        }
     }
 }
 
+pub fn defaults() -> Vec<Item> {
+    BUILTINS.iter().map(|b| Item::new(Kind::Builtin, b.0.to_string())).collect()
+}
+
+fn line(out: &mut String, level: usize, i: &Item) {
+    let kind = KINDS.iter().find(|k| k.0 == i.kind).map_or("file", |k| k.1);
+    let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+    *out += &format!("{level}\t{kind}\t{}\t{}\t{}\t{}\n", clean(&i.path), clean(&i.icon), clean(&i.name), i.style);
+}
+
 pub fn to_text(items: &[Item]) -> String {
-    items
-        .iter()
-        .map(|i| format!("{}\t{}\t{}\n", if i.kind == Kind::Folder { "folder" } else { "file" }, i.path, i.icon))
-        .collect()
+    let mut out = String::from("v2\n");
+    for i in items {
+        line(&mut out, 0, i);
+        for c in &i.children {
+            line(&mut out, 1, c);
+        }
+    }
+    out
+}
+
+fn kind_of(s: &str) -> Option<Kind> {
+    KINDS.iter().find(|k| k.1 == s).map(|k| k.0)
 }
 
 pub fn from_text(text: &str) -> Vec<Item> {
-    text.lines()
-        .filter_map(|line| {
-            let mut p = line.split('\t');
-            let kind = match p.next()? {
-                "folder" => Kind::Folder,
-                "file" => Kind::File,
-                _ => return None,
-            };
-            let path = p.next().filter(|s| !s.is_empty())?.to_string();
-            Some(Item { kind, path, icon: p.next().unwrap_or("").to_string() })
-        })
-        .take(MAX_CUSTOM)
-        .collect()
+    let mut lines = text.lines();
+    let first = lines.next();
+    if first != Some("v2") {
+        // старый формат «вид, путь, значок»: встроенные кнопки шли перед своими
+        let mut list = defaults();
+        for l in text.lines() {
+            let mut p = l.split('\t');
+            let (Some(kind), Some(path)) = (p.next().and_then(kind_of), p.next()) else { continue };
+            let mut item = Item::new(kind, path);
+            item.icon = p.next().unwrap_or("").into();
+            list.push(item);
+        }
+        list.truncate(MAX_ITEMS);
+        return list;
+    }
+    let mut list: Vec<Item> = Vec::new();
+    for l in lines {
+        let p: Vec<&str> = l.split('\t').collect();
+        if p.len() < 6 {
+            continue;
+        }
+        let Some(kind) = kind_of(p[1]) else { continue };
+        let mut item = Item::new(kind, p[2]);
+        item.icon = p[3].into();
+        item.name = p[4].into();
+        item.style = p[5].parse().unwrap_or(0).min(2);
+        if p[0] == "0" {
+            if list.len() < MAX_ITEMS {
+                list.push(item);
+            }
+        } else if let Some(g) = list.last_mut().filter(|g| g.kind == Kind::Group) {
+            if kind != Kind::Group && g.children.len() < MAX_GROUP {
+                g.children.push(item);
+            }
+        }
+    }
+    list
+}
+
+/// Переставляет элемент `from` на место `to`.
+pub fn shift(list: &mut Vec<Item>, from: usize, to: usize) {
+    if from < list.len() && to < list.len() && from != to {
+        let item = list.remove(from);
+        list.insert(to, item);
+    }
 }
 
 #[cfg(test)]
@@ -46,13 +145,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn roundtrip_and_names() {
-        let v = vec![
-            Item { kind: Kind::Folder, path: "C:\\Игры\\".into(), icon: String::new() },
-            Item { kind: Kind::File, path: "C:\\a b\\x.exe".into(), icon: "C:\\i.png".into() },
-        ];
+    fn roundtrip() {
+        let mut g = Item::new(Kind::Group, "");
+        g.name = "Игры".into();
+        g.style = 1;
+        g.children.push(Item::new(Kind::Link, "https://www.youtube.com/x"));
+        let mut v = defaults();
+        v.push(g);
         assert_eq!(from_text(&to_text(&v)), v);
-        assert_eq!(v[0].name(), "Игры");
-        assert_eq!(v[1].name(), "x.exe");
+        assert_eq!(v[4].children[0].title(), "youtube.com");
+    }
+
+    #[test]
+    fn old_format_keeps_builtins() {
+        let v = from_text("file\tC:\\a b\\x.exe\t\n");
+        assert_eq!(v.len(), 5);
+        assert_eq!(v[4].title(), "x");
+    }
+
+    #[test]
+    fn reorder() {
+        let mut v = defaults();
+        shift(&mut v, 0, 2);
+        let order: Vec<_> = v.iter().map(|i| i.builtin().unwrap()).collect();
+        assert_eq!(order, [2, 3, 1, 4]);
     }
 }

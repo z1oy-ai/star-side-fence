@@ -1,10 +1,10 @@
 //! Окно настроек: без системной рамки, всё рисуется в `ui`.
 use crate::config::Slider;
-use crate::items::{Item, Kind};
-use crate::shell;
-use crate::ui::{self, Hit};
+use crate::items::{self, Item, Kind, BUILTINS};
+use crate::ui::{self, Addr, Hit, View};
 use crate::win::{self, wide};
-use std::cell::{Cell, OnceCell};
+use crate::shell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -18,9 +18,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 thread_local! {
     static WINDOW: Cell<isize> = const { Cell::new(0) };
     static TAB: Cell<usize> = const { Cell::new(0) };
+    static VIEW: Cell<View> = const { Cell::new(View::Main) };
+    static SCROLL: Cell<usize> = const { Cell::new(0) };
     static HOVER: Cell<Option<Hit>> = const { Cell::new(None) };
     static DRAG: Cell<Option<Slider>> = const { Cell::new(None) };
-    static PRESSED: Cell<Option<Hit>> = const { Cell::new(None) };
+    static PRESSED: Cell<Option<(Hit, f32)>> = const { Cell::new(None) };
+    static MOVING: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+    static EDITING: RefCell<Option<(Addr, String)>> = const { RefCell::new(None) };
     static FONTS: OnceCell<Option<ui::Fonts>> = const { OnceCell::new() };
 }
 
@@ -43,13 +47,27 @@ fn load_fonts() -> Option<ui::Fonts> {
     })
 }
 
-/// Шрифты общие для настроек и окошка папки.
+/// Шрифты общие для настроек, окошка папки и мини-групп.
 pub fn with_fonts(f: impl FnOnce(&ui::Fonts)) {
     FONTS.with(|c| {
         if let Some(fonts) = c.get_or_init(load_fonts) {
             f(fonts)
         }
     });
+}
+
+/// Собирает состояние экрана и отдаёт его в `f`.
+fn with_state<R>(f: impl FnOnce(&ui::State) -> R) -> R {
+    let items = win::items();
+    let editing = EDITING.with_borrow(|e| e.clone());
+    f(&ui::State {
+        tab: TAB.get(),
+        view: VIEW.get(),
+        scroll: SCROLL.get(),
+        items: &items,
+        editing: editing.as_ref().map(|(a, t)| (*a, t.as_str())),
+        drag: MOVING.get(),
+    })
 }
 
 /// Масштаб и логический размер окна. Если окно меньше макета — сжимаем.
@@ -69,11 +87,32 @@ pub unsafe fn refresh() {
     }
 }
 
+fn go(view: View) {
+    VIEW.set(view);
+    SCROLL.set(0);
+    HOVER.set(None);
+    unsafe { refresh() };
+}
+
 unsafe fn work_area(hwnd: HWND) -> (RECT, RECT) {
     let mut mi: MONITORINFO = std::mem::zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
     (mi.rcWork, mi.rcMonitor)
+}
+
+/// Сразу открывает редактор мини-группы.
+pub unsafe fn open_group(index: usize) {
+    open();
+    TAB.set(1);
+    go(View::Group(index));
+}
+
+/// Открывает выбор значка для кнопки.
+pub unsafe fn open_picker(addr: Addr) {
+    open();
+    TAB.set(1);
+    go(View::Picker(addr));
 }
 
 pub unsafe fn open() {
@@ -104,6 +143,8 @@ pub unsafe fn open() {
         return;
     }
     WINDOW.set(hwnd as isize);
+    VIEW.set(View::Main);
+    SCROLL.set(0);
     // скруглённые углы в Windows 11 (DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND)
     let round: i32 = 2;
     DwmSetWindowAttribute(hwnd, 33, &round as *const i32 as *const _, 4);
@@ -125,25 +166,27 @@ unsafe fn paint(hwnd: HWND) {
     let dc = BeginPaint(hwnd, &mut ps);
     let (s, w, h) = metrics(hwnd);
     let cfg = win::config();
-    let items = win::items();
-    with_fonts(|fonts| {
-        let pm = ui::render(w, h, s, win::is_dark(&cfg), &cfg, TAB.get(), &items, HOVER.get(), fonts);
-        if let Some((mem, bmp, old)) = win::bitmap(&pm) {
-            BitBlt(dc, 0, 0, pm.width() as i32, pm.height() as i32, mem, 0, 0, SRCCOPY);
-            SelectObject(mem, old);
-            DeleteObject(bmp);
-            DeleteDC(mem);
-        }
+    let images = win::images(VIEW.get());
+    with_state(|st| {
+        with_fonts(|fonts| {
+            let pm = ui::render(w, h, s, win::is_dark(&cfg), &cfg, st, &images, HOVER.get(), fonts);
+            if let Some((mem, bmp, old)) = win::bitmap(&pm) {
+                BitBlt(dc, 0, 0, pm.width() as i32, pm.height() as i32, mem, 0, 0, SRCCOPY);
+                SelectObject(mem, old);
+                DeleteObject(bmp);
+                DeleteDC(mem);
+            }
+        });
     });
     EndPaint(hwnd, &ps);
 }
 
 /// Курсор в логических координатах и что под ним.
-unsafe fn under(hwnd: HWND, lp: LPARAM) -> (f32, f32, Option<Hit>) {
+unsafe fn under(hwnd: HWND, lp: LPARAM) -> (f32, f32, f32, Option<Hit>) {
     let (s, w, _) = metrics(hwnd);
     let px = (lp & 0xffff) as i16 as f32 / s;
     let py = ((lp >> 16) & 0xffff) as i16 as f32 / s;
-    (px, w, ui::hit(w, TAB.get(), win::items().len(), px, py))
+    (px, py, w, with_state(|st| ui::hit(w, st, px, py)))
 }
 
 unsafe fn slide(hwnd: HWND, slider: Slider, w: f32, px: f32) {
@@ -153,6 +196,161 @@ unsafe fn slide(hwnd: HWND, slider: Slider, w: f32, px: f32) {
         win::set_config(cfg, false);
         InvalidateRect(hwnd, null(), 0);
     }
+}
+
+fn item_at(list: &mut [Item], (group, i): Addr) -> Option<&mut Item> {
+    match group {
+        Some(g) => list.get_mut(g)?.children.get_mut(i),
+        None => list.get_mut(i),
+    }
+}
+
+/// Меняет список, в котором сейчас находимся (панель или группа).
+fn change_list(f: impl FnOnce(&mut Vec<Item>)) {
+    let mut all = win::items();
+    match VIEW.get() {
+        View::Group(g) => {
+            if let Some(group) = all.get_mut(g) {
+                f(&mut group.children);
+            }
+        }
+        _ => f(&mut all),
+    }
+    win::set_items(all);
+}
+
+fn change_item(addr: Addr, f: impl FnOnce(&mut Item)) {
+    let mut all = win::items();
+    if let Some(item) = item_at(&mut all, addr) {
+        f(item);
+        win::set_items(all);
+    }
+}
+
+fn commit_name() {
+    if let Some((addr, text)) = EDITING.take() {
+        change_item(addr, |i| i.name = text.trim().to_string());
+        unsafe { refresh() };
+    }
+}
+
+fn add(item: Item) {
+    let limit = if matches!(VIEW.get(), View::Group(_)) { items::MAX_GROUP } else { items::MAX_ITEMS };
+    let mut at = None;
+    change_list(|l| {
+        if l.len() < limit {
+            l.push(item);
+            at = Some(l.len() - 1);
+        }
+    });
+    // показываем добавленное
+    if at.is_some() {
+        with_state(|st| SCROLL.set(ui::max_scroll(st)));
+    }
+}
+
+unsafe fn click(hwnd: HWND, hit: Hit) {
+    match hit {
+        Hit::Close => {
+            DestroyWindow(hwnd);
+        }
+        Hit::Minimize => {
+            ShowWindow(hwnd, SW_MINIMIZE);
+        }
+        Hit::Maximize => {
+            ShowWindow(hwnd, if IsZoomed(hwnd) != 0 { SW_RESTORE } else { SW_MAXIMIZE });
+        }
+        Hit::Tab(t) => {
+            TAB.set(t);
+            go(View::Main);
+        }
+        Hit::Back => {
+            let to = match VIEW.get() {
+                View::Picker((Some(g), _)) => View::Group(g),
+                View::Picker((None, i)) if win::items().get(i).is_some_and(|x| x.kind == Kind::Group) => View::Group(i),
+                _ => View::Main,
+            };
+            go(to);
+        }
+        Hit::NewGroup => {
+            let index = win::items().len();
+            let mut group = Item::new(Kind::Group, "");
+            group.icon = "glyph:23".into();
+            add(group);
+            if win::items().len() > index {
+                go(View::Group(index));
+            }
+        }
+        Hit::AddFile => {
+            if let Some(path) = shell::pick_file(hwnd, false) {
+                add(Item::new(Kind::File, path));
+            }
+        }
+        Hit::AddFolder => {
+            if let Some(path) = shell::pick_folder(hwnd) {
+                add(Item::new(Kind::Folder, path));
+            }
+        }
+        Hit::AddLink => match shell::clipboard_link(hwnd) {
+            Some(url) => add(Item::new(Kind::Link, url)),
+            None => {
+                let text = wide("Сначала скопируйте адрес сайта (например, youtube.com), а потом нажмите «+ Ссылка».");
+                let title = wide("Ссылка");
+                MessageBoxW(hwnd, text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONINFORMATION);
+            }
+        },
+        Hit::AddBuiltin => {
+            let list: Vec<(usize, &str)> = BUILTINS.to_vec();
+            let n = win::popup(hwnd, &list);
+            if n != 0 {
+                add(Item::new(Kind::Builtin, n.to_string()));
+            }
+        }
+        Hit::Icon(addr) => go(View::Picker(addr)),
+        Hit::Rename(addr) => {
+            let name = item_at(&mut win::items(), addr).map(|i| i.title());
+            EDITING.set(name.map(|n| (addr, n)));
+        }
+        Hit::Edit(i) => go(View::Group(i)),
+        Hit::Remove(i) => {
+            change_list(|l| {
+                if i < l.len() {
+                    l.remove(i);
+                }
+            });
+            with_state(|st| SCROLL.set(SCROLL.get().min(ui::max_scroll(st))));
+        }
+        Hit::Style(n) => {
+            if let View::Group(g) = VIEW.get() {
+                change_item((None, g), |i| i.style = n);
+            }
+        }
+        Hit::Glyph(_) | Hit::IconFile | Hit::IconDefault => {
+            let View::Picker(addr) = VIEW.get() else { return };
+            let icon = match hit {
+                Hit::Glyph(n) => format!("glyph:{n}"),
+                Hit::IconFile => match shell::pick_file(hwnd, true) {
+                    Some(path) => path,
+                    None => return,
+                },
+                _ => String::new(),
+            };
+            change_item(addr, |i| i.icon = icon);
+            click(hwnd, Hit::Back);
+        }
+        Hit::Reset => {
+            // сбрасываем внешний вид, способ открытия папок не трогаем
+            let cfg = crate::config::Config { in_app: win::config().in_app, ..Default::default() };
+            win::set_config(cfg, true);
+        }
+        Hit::Theme(_) | Hit::Anim(_) | Hit::Spin | Hit::Mode(_) => {
+            let mut cfg = win::config();
+            ui::apply(&mut cfg, hit);
+            win::set_config(cfg, true);
+        }
+        Hit::Slider(_) | Hit::Row(_) => {}
+    }
+    refresh();
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -168,7 +366,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             ScreenToClient(hwnd, &mut p);
             let (s, w, _) = metrics(hwnd);
             let (x, y) = (p.x as f32 / s, p.y as f32 / s);
-            if y < ui::TITLE_H && ui::hit(w, TAB.get(), win::items().len(), x, y).is_none() {
+            if y < ui::TITLE_H && with_state(|st| ui::hit(w, st, x, y)).is_none() {
                 HTCAPTION as LRESULT
             } else {
                 HTCLIENT as LRESULT
@@ -194,10 +392,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 dwHoverTime: 0,
             };
             TrackMouseEvent(&mut track);
-            let (px, w, hit) = under(hwnd, lp);
+            let (px, py, w, hit) = under(hwnd, lp);
             if let Some(slider) = DRAG.get() {
                 slide(hwnd, slider, w, px);
-            } else if hit != HOVER.get() {
+                return 0;
+            }
+            // нажали на строку и потянули — переставляем
+            let group = match VIEW.get() {
+                View::Group(g) => Some(g),
+                _ => None,
+            };
+            let grabbed = match PRESSED.get() {
+                Some((Hit::Row(i), y)) => Some((i, y)),
+                Some((Hit::Rename((g, i)), y)) if g == group => Some((i, y)),
+                _ => None,
+            };
+            if let Some((i, from_y)) = grabbed {
+                if MOVING.get().is_some() || (py - from_y).abs() > 6.0 {
+                    let to = with_state(|st| ui::drop_row(st, py));
+                    MOVING.set(Some((i, to)));
+                    SetCapture(hwnd);
+                    refresh();
+                    return 0;
+                }
+            }
+            if hit != HOVER.get() {
                 HOVER.set(hit);
                 InvalidateRect(hwnd, null(), 0);
             }
@@ -208,9 +427,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             InvalidateRect(hwnd, null(), 0);
             0
         }
+        WM_MOUSEWHEEL => {
+            let up = (((wp >> 16) & 0xffff) as i16) > 0;
+            let max = with_state(|st| ui::max_scroll(st));
+            SCROLL.set(if up { SCROLL.get().saturating_sub(1) } else { (SCROLL.get() + 1).min(max) });
+            HOVER.set(None);
+            refresh();
+            0
+        }
         WM_LBUTTONDOWN => {
-            let (px, w, hit) = under(hwnd, lp);
-            PRESSED.set(hit);
+            let (px, py, w, hit) = under(hwnd, lp);
+            commit_name();
+            PRESSED.set(hit.map(|h| (h, py)));
             if let Some(Hit::Slider(slider)) = hit {
                 DRAG.set(Some(slider));
                 SetCapture(hwnd);
@@ -223,61 +451,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 ReleaseCapture(); // сохранение — в WM_CAPTURECHANGED
                 return 0;
             }
-            let (_, _, hit) = under(hwnd, lp);
             let pressed = PRESSED.take();
-            match hit.filter(|h| pressed == Some(*h)) {
-                Some(Hit::Close) => {
-                    DestroyWindow(hwnd);
-                }
-                Some(Hit::Minimize) => {
-                    ShowWindow(hwnd, SW_MINIMIZE);
-                }
-                Some(Hit::Maximize) => {
-                    ShowWindow(hwnd, if IsZoomed(hwnd) != 0 { SW_RESTORE } else { SW_MAXIMIZE });
-                }
-                Some(Hit::Tab(t)) => {
-                    TAB.set(t);
-                    InvalidateRect(hwnd, null(), 0);
-                }
-                Some(Hit::AddFolder) => {
-                    if let Some(path) = shell::pick_folder(hwnd) {
-                        win::add_item(Item { kind: Kind::Folder, path, icon: String::new() });
-                    }
-                }
-                Some(Hit::AddFile) => {
-                    if let Some(path) = shell::pick_file(hwnd, false) {
-                        win::add_item(Item { kind: Kind::File, path, icon: String::new() });
-                    }
-                }
-                Some(Hit::ChangeIcon(i)) => {
-                    if let Some(icon) = shell::pick_file(hwnd, true) {
-                        let mut list = win::items();
-                        if let Some(item) = list.get_mut(i) {
-                            item.icon = icon;
-                            win::set_items(list);
-                        }
-                    }
-                }
-                Some(Hit::Remove(i)) => {
-                    let mut list = win::items();
-                    if i < list.len() {
-                        list.remove(i);
-                        win::set_items(list);
-                    }
-                }
-                Some(Hit::Reset) => {
-                    // сбрасываем внешний вид, способ открытия папок не трогаем
-                    let cfg = crate::config::Config { in_app: win::config().in_app, ..Default::default() };
-                    win::set_config(cfg, true);
-                    InvalidateRect(hwnd, null(), 0);
-                }
-                Some(other) => {
-                    let mut cfg = win::config();
-                    ui::apply(&mut cfg, other);
-                    win::set_config(cfg, true);
-                    InvalidateRect(hwnd, null(), 0);
-                }
-                None => {}
+            if let Some((from, to)) = MOVING.take() {
+                ReleaseCapture();
+                change_list(|l| items::shift(l, from, to));
+                refresh();
+                return 0;
+            }
+            let (_, _, _, hit) = under(hwnd, lp);
+            if let Some(hit) = hit.filter(|h| pressed.is_some_and(|p| p.0 == *h)) {
+                click(hwnd, hit);
             }
             0
         }
@@ -285,16 +468,49 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if DRAG.take().is_some() {
                 win::set_config(win::config(), true);
             }
+            if MOVING.take().is_some() {
+                PRESSED.set(None);
+                refresh();
+            }
+            0
+        }
+        // набор имени кнопки или группы
+        WM_CHAR => {
+            let ch = wp as u32;
+            if ch == 13 {
+                commit_name();
+                return 0;
+            }
+            let paste = (ch == 22).then(|| shell::clipboard_text(hwnd)).flatten();
+            EDITING.with_borrow_mut(|e| {
+                let Some((_, text)) = e else { return };
+                if ch == 8 {
+                    text.pop();
+                } else if let Some(p) = paste {
+                    text.extend(p.chars().filter(|c| !c.is_control()));
+                } else if let Some(c) = char::from_u32(ch).filter(|c| !c.is_control()) {
+                    text.push(c);
+                }
+                *text = text.chars().take(40).collect();
+            });
+            refresh();
             0
         }
         WM_KEYDOWN if wp as u16 == VK_ESCAPE => {
-            DestroyWindow(hwnd);
+            if EDITING.take().is_some() {
+                refresh();
+            } else {
+                DestroyWindow(hwnd);
+            }
             0
         }
         WM_DESTROY => {
+            commit_name();
             WINDOW.set(0);
             HOVER.set(None);
             DRAG.set(None);
+            MOVING.set(None);
+            PRESSED.set(None);
             0
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
