@@ -1,0 +1,39 @@
+name: Release
+
+# Каждый пуш в main собирает программу. Новый релиз появляется,
+# когда в Cargo.toml поднята версия.
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "Cargo.toml", "Cargo.lock", ".github/workflows/release.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          if gh release view "$version" >/dev/null 2>&1; then
+            echo "Release $version already exists"
+            exit 0
+          fi
+          cp target/release/star-side-fence.exe StarSideFence.exe
+          gh release create "$version" StarSideFence.exe \
+            --target "$GITHUB_SHA" \
+            --title "Star Side Fence $version" \
+            --notes-file docs/release-notes.md

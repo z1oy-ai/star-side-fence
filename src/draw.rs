@@ -1,0 +1,285 @@
+//! Отрисовка панели. Всё в «логических» пикселях, `s` — масштаб экрана.
+use crate::config::Anim;
+use tiny_skia::*;
+
+pub const PAD: f32 = 14.0; // поле под тень
+pub const W: f32 = 64.0;
+pub const H_CLOSED: f32 = 64.0;
+pub const STEP: f32 = 82.0; // расстояние между кнопками
+pub const COUNT: usize = 5;
+pub const H_OPEN: f32 = H_CLOSED + STEP * (COUNT - 1) as f32;
+pub const BTN_R: f32 = 28.0;
+
+pub fn center(i: usize) -> (f32, f32) {
+    (PAD + W / 2.0, PAD + H_CLOSED / 2.0 + STEP * i as f32)
+}
+
+const EXTRA: f32 = 30.0; // запас снизу под «пружину»
+
+fn ease_out(x: f32) -> f32 {
+    1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(3)
+}
+
+fn ease_back(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0) - 1.0;
+    1.0 + 2.4 * x.powi(3) + 1.4 * x.powi(2)
+}
+
+/// Высота панели при прогрессе раскрытия t (0..1).
+pub fn height(t: f32, anim: Anim, spin: bool) -> f32 {
+    // если звезда крутится, панель начинает расти чуть позже
+    let t = if spin { ((t - 0.18) / 0.82).clamp(0.0, 1.0) } else { t };
+    let e = match anim {
+        Anim::Smooth => ease_out(t),
+        Anim::Spring => ease_back(t),
+        Anim::Cascade => ease_out(t / 0.45),
+        Anim::Off => t,
+    };
+    H_CLOSED + (H_OPEN - H_CLOSED) * e
+}
+
+/// Какая кнопка под точкой (логические координаты окна).
+pub fn hit(x: f32, y: f32, open: bool) -> Option<usize> {
+    let n = if open { COUNT } else { 1 };
+    (0..n).find(|&i| {
+        let (cx, cy) = center(i);
+        (x - cx).powi(2) + (y - cy).powi(2) <= BTN_R * BTN_R
+    })
+}
+
+pub fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Path {
+    let r = r.min(w / 2.0).min(h / 2.0);
+    let k = r * 0.5523;
+    let mut p = PathBuilder::new();
+    p.move_to(x + r, y);
+    p.line_to(x + w - r, y);
+    p.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    p.line_to(x + w, y + h - r);
+    p.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    p.line_to(x + r, y + h);
+    p.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    p.line_to(x, y + r);
+    p.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    p.close();
+    p.finish().unwrap()
+}
+
+pub fn solid(r: u8, g: u8, b: u8, a: u8) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color_rgba8(r, g, b, a);
+    p.anti_alias = true;
+    p
+}
+
+pub fn vgrad(y0: f32, y1: f32, stops: &[(f32, [u8; 4])]) -> Paint<'static> {
+    let stops = stops
+        .iter()
+        .map(|&(at, c)| GradientStop::new(at, Color::from_rgba8(c[0], c[1], c[2], c[3])))
+        .collect();
+    let mut p = Paint::default();
+    p.anti_alias = true;
+    p.shader = LinearGradient::new(
+        Point::from_xy(0.0, y0),
+        Point::from_xy(0.0, y1.max(y0 + 1.0)),
+        stops,
+        SpreadMode::Pad,
+        Transform::identity(),
+    )
+    .unwrap();
+    p
+}
+
+pub fn fill(pm: &mut Pixmap, path: &Path, paint: &Paint, ts: Transform) {
+    pm.fill_path(path, paint, FillRule::Winding, ts, None);
+}
+
+pub fn stroke(pm: &mut Pixmap, path: &Path, paint: &Paint, width: f32, ts: Transform) {
+    let st = Stroke { width, ..Stroke::default() };
+    pm.stroke_path(path, paint, &st, ts, None);
+}
+
+pub fn circle(x: f32, y: f32, r: f32) -> Path {
+    PathBuilder::from_circle(x, y, r).unwrap()
+}
+
+/// Значок в квадрате 28x28 с центром в (14, 14).
+fn icon(i: usize, s: f32) -> Pixmap {
+    let side = (28.0 * s).ceil() as u32;
+    let mut pm = Pixmap::new(side, side).unwrap();
+    let ts = Transform::from_scale(s, s);
+    let white = solid(255, 255, 255, 255);
+    let mut cut = solid(0, 0, 0, 255);
+    cut.blend_mode = BlendMode::Clear;
+    let bar = |pm: &mut Pixmap, p: &Paint, x, y, w, h, r| fill(pm, &rrect(x, y, w, h, r), p, ts);
+
+    match i {
+        0 => {
+            // искра
+            let mut p = PathBuilder::new();
+            p.move_to(14.0, 2.0);
+            p.quad_to(17.0, 11.0, 26.0, 14.0);
+            p.quad_to(17.0, 17.0, 14.0, 26.0);
+            p.quad_to(11.0, 17.0, 2.0, 14.0);
+            p.quad_to(11.0, 11.0, 14.0, 2.0);
+            p.close();
+            fill(&mut pm, &p.finish().unwrap(), &white, ts);
+        }
+        1 => {
+            // календарь
+            let dark = solid(14, 12, 28, 255);
+            bar(&mut pm, &dark, 3.0, 4.5, 22.0, 6.5, 1.5);
+            bar(&mut pm, &dark, 7.5, 2.0, 2.5, 5.0, 1.0);
+            bar(&mut pm, &dark, 18.0, 2.0, 2.5, 5.0, 1.0);
+            bar(&mut pm, &white, 3.0, 11.0, 22.0, 15.0, 1.0);
+            for row in 0..2 {
+                for col in 0..3 {
+                    bar(&mut pm, &cut, 8.0 + col as f32 * 5.0, 15.0 + row as f32 * 5.0, 2.4, 2.4, 0.6);
+                }
+            }
+        }
+        2 => {
+            // чат
+            fill(&mut pm, &circle(14.0, 14.0, 12.0), &white, ts);
+            bar(&mut pm, &white, 2.0, 14.0, 12.0, 12.0, 1.0);
+            for n in 0..3 {
+                bar(&mut pm, &cut, 8.0 + n as f32 * 5.0, 12.8, 2.6, 2.6, 0.8);
+            }
+        }
+        3 => {
+            // папка
+            let mut p = PathBuilder::new();
+            p.move_to(2.0, 4.0);
+            p.line_to(11.5, 4.0);
+            p.line_to(14.5, 7.5);
+            p.line_to(26.0, 7.5);
+            p.line_to(26.0, 24.0);
+            p.line_to(2.0, 24.0);
+            p.close();
+            fill(&mut pm, &p.finish().unwrap(), &white, ts);
+            bar(&mut pm, &cut, 8.0, 16.5, 12.0, 2.4, 1.0);
+        }
+        _ => {
+            // график
+            bar(&mut pm, &white, 3.0, 3.0, 22.0, 22.0, 1.5);
+            bar(&mut pm, &cut, 8.0, 12.0, 2.6, 9.0, 1.0);
+            bar(&mut pm, &cut, 13.0, 8.0, 2.6, 13.0, 1.0);
+            bar(&mut pm, &cut, 18.0, 16.0, 2.6, 5.0, 1.0);
+        }
+    }
+    pm
+}
+
+pub fn size(s: f32) -> (u32, u32) {
+    (((W + PAD * 2.0) * s).ceil() as u32, ((H_OPEN + PAD * 2.0 + EXTRA) * s).ceil() as u32)
+}
+
+pub struct Frame {
+    pub t: f32,
+    pub anim: Anim,
+    pub dark: bool,
+    pub spin: bool,
+    pub zoom: bool,
+    pub hover: [f32; COUNT], // 0..1, плавная подсветка каждой кнопки
+    pub pressed: Option<usize>,
+}
+
+pub fn render(s: f32, f: &Frame) -> Pixmap {
+    let (pw, ph) = size(s);
+    let mut pm = Pixmap::new(pw, ph).unwrap();
+    let ts = Transform::from_scale(s, s);
+    let h = height(f.t, f.anim, f.spin);
+
+    for n in (1..=10).rev() {
+        let g = n as f32;
+        let p = rrect(PAD - g, PAD - g + 3.0, W + g * 2.0, h + g * 2.0, W / 2.0 + g);
+        fill(&mut pm, &p, &solid(10, 8, 30, 7), ts);
+    }
+    let body = rrect(PAD, PAD, W, h, W / 2.0);
+    let mut clear = solid(0, 0, 0, 0);
+    clear.blend_mode = BlendMode::Source;
+    fill(&mut pm, &body, &clear, ts);
+
+    let stops: &[(f32, [u8; 4])] = if f.dark {
+        &[(0.0, [42, 40, 44, 245]), (0.35, [28, 27, 34, 245]), (0.72, [15, 14, 40, 245]), (1.0, [92, 30, 40, 245])]
+    } else {
+        &[(0.0, [186, 182, 214, 225]), (0.35, [128, 134, 214, 210]), (0.7, [52, 52, 150, 215]), (1.0, [62, 32, 78, 225])]
+    };
+    // градиент задан в пикселях окна, поэтому путь масштабируем заранее
+    let body_px = body.clone().transform(ts).unwrap();
+    fill(&mut pm, &body_px, &vgrad(PAD * s, (PAD + h) * s, stops), Transform::identity());
+
+    let rim_stops: &[(f32, [u8; 4])] = if f.dark {
+        &[(0.0, [255, 255, 255, 55]), (0.5, [255, 255, 255, 15]), (1.0, [255, 140, 140, 60])]
+    } else {
+        &[(0.0, [255, 255, 255, 230]), (0.45, [255, 255, 255, 70]), (1.0, [235, 190, 255, 190])]
+    };
+    let edge = rrect(PAD + 0.75, PAD + 0.75, W - 1.5, h - 1.5, W / 2.0).transform(ts).unwrap();
+    stroke(&mut pm, &edge, &vgrad(PAD * s, (PAD + h) * s, rim_stops), 1.5 * s, Transform::identity());
+
+    for i in 0..COUNT {
+        let (cx, mut cy) = center(i);
+        let mut alpha = 1.0;
+        let mut k = 1.0;
+        if i > 0 {
+            // насколько панель уже доросла до кнопки
+            alpha = ((PAD + h - cy - 8.0) / 24.0).clamp(0.0, 1.0);
+            match f.anim {
+                Anim::Cascade => {
+                    let start = 0.3 + 0.12 * (i - 1) as f32;
+                    let q = ((f.t - start) / 0.34).clamp(0.0, 1.0);
+                    alpha *= ease_out(q);
+                    k = 0.3 + 0.7 * ease_back(q);
+                }
+                Anim::Off => {}
+                _ => cy -= (1.0 - alpha) * 14.0, // выезжает сверху вниз
+            }
+        }
+        if alpha <= 0.01 {
+            continue;
+        }
+        let hv = f.hover[i];
+        let is_down = f.pressed == Some(i);
+        // тёмная тема: под курсором белый круг и тёмный значок, как на макете
+        let inverted = f.dark && i > 0 && hv > 0.01;
+        if i == 0 {
+            let base = if f.dark { 28.0 } else { 50.0 };
+            let c = circle(cx, cy, BTN_R);
+            fill(&mut pm, &c, &solid(255, 255, 255, (base + 35.0 * hv) as u8), ts);
+            stroke(&mut pm, &c, &solid(255, 255, 255, if f.dark { 25 } else { 60 }), 1.0, ts);
+        } else if hv > 0.01 {
+            let r = BTN_R * (0.7 + 0.3 * ease_out(hv));
+            let a = if f.dark { 245.0 } else { 80.0 };
+            let c = circle(cx, cy, r);
+            fill(&mut pm, &c, &solid(255, 255, 255, (a * hv * alpha) as u8), ts);
+        }
+        if f.zoom {
+            k *= 1.0 + 0.14 * ease_out(hv);
+        }
+        if is_down {
+            k *= 0.88;
+        }
+        let mut ic = icon(i, s * k.max(0.05));
+        let mut opacity = alpha;
+        if inverted && hv > 0.5 {
+            for px in ic.data_mut().chunks_exact_mut(4) {
+                let a = px[3] as u32;
+                px[0] = (30 * a / 255) as u8;
+                px[1] = (24 * a / 255) as u8;
+                px[2] = (34 * a / 255) as u8;
+            }
+        } else if f.dark && i > 0 {
+            opacity *= 0.65;
+        }
+        let x = cx * s - ic.width() as f32 / 2.0;
+        let y = cy * s - ic.height() as f32 / 2.0;
+        let pp = PixmapPaint { opacity, quality: FilterQuality::Bilinear, ..PixmapPaint::default() };
+        let mut tr = Transform::from_translate(x.round(), y.round());
+        if i == 0 && f.spin && f.anim != Anim::Off {
+            let q = (f.t / 0.65).clamp(0.0, 1.0);
+            let angle = 360.0 * q * q * (3.0 - 2.0 * q);
+            tr = tr.post_concat(Transform::from_rotate_at(angle, cx * s, cy * s));
+        }
+        pm.draw_pixmap(0, 0, ic.as_ref(), &pp, tr, None);
+    }
+    pm
+}
