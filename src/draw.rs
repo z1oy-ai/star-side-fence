@@ -2,7 +2,7 @@
 use crate::config::Anim;
 use tiny_skia::*;
 
-pub const PAD: f32 = 14.0; // поле под тень
+pub const PAD: f32 = 22.0; // поле под тень и изгибы у края
 pub const W: f32 = 64.0;
 pub const H_CLOSED: f32 = 64.0;
 pub const MAX: usize = 1 + crate::items::MAX_ITEMS;
@@ -209,7 +209,49 @@ fn scaled(src: &Pixmap, s: f32) -> Pixmap {
     pm
 }
 
+/// Форма пристыкованной панели: плоская сторона у края экрана и два изгиба.
+fn docked(h: f32, r: f32, left: bool) -> Path {
+    let flare = PAD;
+    // строим для правого края, для левого отражаем по горизонтали
+    let (x0, x1, top, bot) = (PAD, PAD + W, PAD, PAD + h);
+    let r = r.min(h / 2.0).min(W - flare);
+    let k = r * 0.5523;
+    let mut p = PathBuilder::new();
+    p.move_to(x1, top - flare);
+    p.quad_to(x1, top, x1 - flare, top);
+    p.line_to(x0 + r, top);
+    p.cubic_to(x0 + r - k, top, x0, top + r - k, x0, top + r);
+    p.line_to(x0, bot - r);
+    p.cubic_to(x0, bot - r + k, x0 + r - k, bot, x0 + r, bot);
+    p.line_to(x1 - flare, bot);
+    p.quad_to(x1, bot, x1, bot + flare);
+    p.close();
+    let path = p.finish().unwrap();
+    if left {
+        path.transform(Transform::from_row(-1.0, 0.0, 0.0, 1.0, W + PAD * 2.0, 0.0)).unwrap()
+    } else {
+        path
+    }
+}
+
+/// Квадрат с центром в точке, скруглённый на долю `k` (1 — круг).
+fn tile(cx: f32, cy: f32, r: f32, k: f32) -> Path {
+    rrect(cx - r, cy - r, r * 2.0, r * 2.0, (r * k).max(0.5))
+}
+
+fn tint(pm: &mut Pixmap, c: [u8; 3]) {
+    for px in pm.data_mut().chunks_exact_mut(4) {
+        for k in 0..3 {
+            px[k] = (c[k] as u32 * px[3] as u32 / 255) as u8;
+        }
+    }
+}
+
+const RINGS: [[u8; 3]; 4] = [[255, 122, 80], [70, 205, 180], [235, 205, 70], [130, 122, 245]];
+
 pub struct Frame<'a> {
+    pub round: f32,         // 0..1
+    pub dock: Option<bool>, // панель у края: true — левого
     pub faces: &'a [Face<'a>],
     pub t: f32,
     pub anim: Anim,
@@ -229,32 +271,49 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
     let ts = Transform::from_scale(s, s);
     let h = height(f.t, f.anim, f.spin, n, f.step);
 
+    let radius = W / 2.0 * f.round;
+    let body = match f.dock {
+        Some(left) => docked(h, radius, left),
+        None => rrect(PAD, PAD, W, h, radius.max(0.5)),
+    };
+    // мягкая тень: несколько полупрозрачных обводок
     for n in (1..=10).rev() {
-        let g = n as f32;
-        let p = rrect(PAD - g, PAD - g + 3.0, W + g * 2.0, h + g * 2.0, W / 2.0 + g);
-        fill(&mut pm, &p, &solid(10, 8, 30, 7), ts);
+        stroke(&mut pm, &body, &solid(10, 8, 30, 6), n as f32 * 2.0, Transform::from_translate(0.0, 2.0).post_scale(s, s));
     }
-    let body = rrect(PAD, PAD, W, h, W / 2.0);
     let mut clear = solid(0, 0, 0, 0);
     clear.blend_mode = BlendMode::Source;
     fill(&mut pm, &body, &clear, ts);
-
-    let stops: &[(f32, [u8; 4])] = if f.dark {
-        &[(0.0, [42, 40, 44, 245]), (0.35, [28, 27, 34, 245]), (0.72, [15, 14, 40, 245]), (1.0, [92, 30, 40, 245])]
-    } else {
-        &[(0.0, [186, 182, 214, 225]), (0.35, [128, 134, 214, 210]), (0.7, [52, 52, 150, 215]), (1.0, [62, 32, 78, 225])]
-    };
-    // градиент задан в пикселях окна, поэтому путь масштабируем заранее
     let body_px = body.clone().transform(ts).unwrap();
-    fill(&mut pm, &body_px, &vgrad(PAD * s, (PAD + h) * s, stops), Transform::identity());
 
-    let rim_stops: &[(f32, [u8; 4])] = if f.dark {
-        &[(0.0, [255, 255, 255, 55]), (0.5, [255, 255, 255, 15]), (1.0, [255, 140, 140, 60])]
+    if let Some(left) = f.dock {
+        let color = if f.dark { solid(9, 9, 12, 255) } else { solid(250, 249, 252, 255) };
+        fill(&mut pm, &body, &color, ts);
+        // за краем экрана (там может быть другой монитор) ничего не рисуем
+        let x = if left { 0.0 } else { PAD + W };
+        if let Some(out) = Rect::from_xywh(x * s, 0.0, PAD * s, ph as f32) {
+            pm.fill_rect(out, &clear, Transform::identity(), None);
+        }
     } else {
-        &[(0.0, [255, 255, 255, 230]), (0.45, [255, 255, 255, 70]), (1.0, [235, 190, 255, 190])]
-    };
-    let edge = rrect(PAD + 0.75, PAD + 0.75, W - 1.5, h - 1.5, W / 2.0).transform(ts).unwrap();
-    stroke(&mut pm, &edge, &vgrad(PAD * s, (PAD + h) * s, rim_stops), 1.5 * s, Transform::identity());
+        let stops: &[(f32, [u8; 4])] = if f.dark {
+            &[(0.0, [42, 40, 44, 245]), (0.35, [28, 27, 34, 245]), (0.72, [15, 14, 40, 245]), (1.0, [92, 30, 40, 245])]
+        } else {
+            &[(0.0, [186, 182, 214, 225]), (0.35, [128, 134, 214, 210]), (0.7, [52, 52, 150, 215]), (1.0, [62, 32, 78, 225])]
+        };
+        // градиент задан в пикселях окна, поэтому путь масштабируем заранее
+        fill(&mut pm, &body_px, &vgrad(PAD * s, (PAD + h) * s, stops), Transform::identity());
+        let rim_stops: &[(f32, [u8; 4])] = if f.dark {
+            &[(0.0, [255, 255, 255, 55]), (0.5, [255, 255, 255, 15]), (1.0, [255, 140, 140, 60])]
+        } else {
+            &[(0.0, [255, 255, 255, 230]), (0.45, [255, 255, 255, 70]), (1.0, [235, 190, 255, 190])]
+        };
+        let edge = rrect(PAD + 0.75, PAD + 0.75, W - 1.5, h - 1.5, radius.max(0.5)).transform(ts).unwrap();
+        stroke(&mut pm, &edge, &vgrad(PAD * s, (PAD + h) * s, rim_stops), 1.5 * s, Transform::identity());
+    }
+    // цвет значков на однотонной панели у края
+    let ink: Option<[u8; 3]> = f.dock.map(|_| if f.dark { [242, 240, 245] } else { [38, 34, 48] });
+    // внутренний радиус = внешний − отступ
+    let gap = W / 2.0 - BTN_R;
+    let inner = ((radius - gap) / BTN_R).clamp(0.08, 1.0);
 
     for i in 0..n {
         let (cx, mut cy) = center(i, f.step);
@@ -280,17 +339,25 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
         let hv = f.hover[i];
         let is_down = f.pressed == Some(i);
         // тёмная тема: под курсором белый круг и тёмный значок, как на макете
-        let inverted = f.dark && i > 0 && hv > 0.01;
-        if i == 0 {
+        let inverted = f.dock.is_none() && f.dark && i > 0 && hv > 0.01;
+        if let Some(ink) = ink {
+            // как на макете: тёмные «плашки» с цветным кольцом
+            let c = tile(cx, cy, BTN_R - 3.0, inner);
+            let base = (18.0 + 30.0 * hv) * alpha;
+            fill(&mut pm, &c, &solid(ink[0], ink[1], ink[2], base as u8), ts);
+            if i > 0 {
+                let ring = RINGS[(i - 1) % RINGS.len()];
+                stroke(&mut pm, &c, &solid(ring[0], ring[1], ring[2], ((150.0 + 105.0 * hv) * alpha) as u8), 2.2, ts);
+            }
+        } else if i == 0 {
             let base = if f.dark { 28.0 } else { 50.0 };
-            let c = circle(cx, cy, BTN_R);
+            let c = tile(cx, cy, BTN_R, inner);
             fill(&mut pm, &c, &solid(255, 255, 255, (base + 35.0 * hv) as u8), ts);
             stroke(&mut pm, &c, &solid(255, 255, 255, if f.dark { 25 } else { 60 }), 1.0, ts);
         } else if hv > 0.01 {
             let r = BTN_R * (0.7 + 0.3 * ease_out(hv));
             let a = if f.dark { 245.0 } else { 80.0 };
-            let c = circle(cx, cy, r);
-            fill(&mut pm, &c, &solid(255, 255, 255, (a * hv * alpha) as u8), ts);
+            fill(&mut pm, &tile(cx, cy, r, inner), &solid(255, 255, 255, (a * hv * alpha) as u8), ts);
         }
         k *= 1.0 + f.zoom * ease_out(hv);
         if is_down {
@@ -302,13 +369,12 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
             Face::Image(img) => (scaled(img, s * k.max(0.05)), false),
         };
         let mut opacity = alpha;
-        if glyph && inverted && hv > 0.5 {
-            for px in ic.data_mut().chunks_exact_mut(4) {
-                let a = px[3] as u32;
-                px[0] = (30 * a / 255) as u8;
-                px[1] = (24 * a / 255) as u8;
-                px[2] = (34 * a / 255) as u8;
+        if let Some(ink) = ink {
+            if glyph {
+                tint(&mut ic, ink);
             }
+        } else if glyph && inverted && hv > 0.5 {
+            tint(&mut ic, [30, 24, 34]);
         } else if glyph && f.dark && i > 0 {
             opacity *= 0.65;
         }

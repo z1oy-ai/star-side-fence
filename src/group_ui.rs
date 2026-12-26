@@ -1,5 +1,5 @@
 //! Горизонтальное меню мини-группы: белое, цветное или тёмное.
-use crate::draw::{circle, fill, rrect, solid, stroke};
+use crate::draw::{fill, rrect, solid, stroke};
 use crate::glyphs::line_icon;
 use crate::ui::{Align, Canvas, Fonts};
 use tiny_skia::*;
@@ -61,7 +61,8 @@ fn draw_picture(cv: &mut Canvas, p: &Picture, cx: f32, cy: f32, size: f32, color
 }
 
 /// `open` — 0..1, насколько меню выехало; `glow` — положение подсветки (в ячейках) и её яркость.
-pub fn render(s: f32, style: usize, fonts: &Fonts, lead: &Picture, cells: &[Cell], glow: (f32, f32), open: f32, from_right: bool) -> Pixmap {
+#[allow(clippy::too_many_arguments)]
+pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, cells: &[Cell], glow: (f32, f32), open: f32, from_right: bool) -> Pixmap {
     let full = width(cells.len());
     let pm = Pixmap::new(((full + PAD * 2.0) * s).round() as u32, ((H + PAD * 2.0) * s).round() as u32).unwrap();
     let mut cv = Canvas { pm, s, fonts };
@@ -76,11 +77,12 @@ pub fn render(s: f32, style: usize, fonts: &Fonts, lead: &Picture, cells: &[Cell
     let e = 1.0 - (1.0 - open.clamp(0.0, 1.0)).powi(3);
     let w = H + (full - H) * e;
     let x0 = if from_right { PAD + full - w } else { PAD };
+    let radius = (H / 2.0 * round).max(0.5);
     for n in (1..=12).rev() {
         let g = n as f32;
-        fill(&mut cv.pm, &rrect(x0 - g, PAD - g + 6.0, w + g * 2.0, H + g * 2.0, H / 2.0 + g), &solid(40, 8, 24, 5), ts);
+        fill(&mut cv.pm, &rrect(x0 - g, PAD - g + 6.0, w + g * 2.0, H + g * 2.0, radius + g), &solid(40, 8, 24, 5), ts);
     }
-    let body = rrect(x0, PAD, w, H, H / 2.0);
+    let body = rrect(x0, PAD, w, H, radius);
     fill(&mut cv.pm, &body, &solid(bg[0], bg[1], bg[2], 255), ts);
 
     let visible = |from: f32, to: f32| from >= x0 - 1.0 && to <= x0 + w + 1.0;
@@ -90,10 +92,10 @@ pub fn render(s: f32, style: usize, fonts: &Fonts, lead: &Picture, cells: &[Cell
         match style {
             // белая и красная: плитка под пунктом
             0 => {
-                fill(&mut cv.pm, &rrect(x + 4.0, PAD + 8.0, CELL - 8.0, H - 16.0, 18.0), &solid(204, 22, 48, (26.0 * power) as u8), ts);
+                fill(&mut cv.pm, &rrect(x + 4.0, PAD + 8.0, CELL - 8.0, H - 16.0, (radius - 8.0).clamp(3.0, 24.0)), &solid(204, 22, 48, (26.0 * power) as u8), ts);
             }
             1 => {
-                fill(&mut cv.pm, &rrect(x + 3.0, PAD + 6.0, CELL - 6.0, H - 12.0, 20.0), &solid(0, 0, 0, (38.0 * power) as u8), ts);
+                fill(&mut cv.pm, &rrect(x + 3.0, PAD + 6.0, CELL - 6.0, H - 12.0, (radius - 6.0).clamp(3.0, 26.0)), &solid(0, 0, 0, (38.0 * power) as u8), ts);
             }
             // тёмная: красная волна, обтекающая пункт
             _ => {
@@ -120,8 +122,10 @@ pub fn render(s: f32, style: usize, fonts: &Fonts, lead: &Picture, cells: &[Cell
         2 => ([52, 51, 54], [222, 40, 62]),
         _ => (RED, [255, 255, 255]),
     };
-    fill(&mut cv.pm, &circle(cx, cy + 2.0, 31.0), &solid(0, 0, 0, 40), ts);
-    fill(&mut cv.pm, &circle(cx, cy, 30.0), &solid(disc[0], disc[1], disc[2], 255), ts);
+    // кнопка отстоит от края на 12, значит и радиус у неё на 12 меньше
+    let lead_r = (radius - 12.0).clamp(3.0, 30.0);
+    fill(&mut cv.pm, &rrect(cx - 31.0, cy - 29.0, 62.0, 62.0, lead_r), &solid(0, 0, 0, 40), ts);
+    fill(&mut cv.pm, &rrect(cx - 30.0, cy - 30.0, 60.0, 60.0, lead_r), &solid(disc[0], disc[1], disc[2], 255), ts);
     draw_picture(&mut cv, lead, cx, cy, 28.0, mark);
 
     for (i, c) in cells.iter().enumerate() {
@@ -136,5 +140,31 @@ pub fn render(s: f32, style: usize, fonts: &Fonts, lead: &Picture, cells: &[Cell
         let label = cv.fit(&c.label, 11.0, false, CELL - 8.0);
         cv.text(&label, x + CELL / 2.0, PAD + 58.0 - lift, 11.0, false, ink, Align::Center);
     }
+    cv.pm
+}
+
+/// Чёрная подсказка с хвостиком в сторону панели.
+pub fn tooltip(s: f32, fonts: &Fonts, dark: bool, text: &str, tail_left: bool) -> Pixmap {
+    let (w, h, tail) = (190.0, 40.0, 8.0);
+    let mut cv = Canvas { pm: Pixmap::new(1, 1).unwrap(), s, fonts };
+    let label = cv.fit(text, 13.0, true, w - 28.0);
+    let font = &fonts.bold;
+    use ab_glyph::{Font, ScaleFont};
+    let em = font.units_per_em().unwrap_or(2048.0);
+    let sf = font.as_scaled(ab_glyph::PxScale::from(13.0 * font.height_unscaled() / em));
+    let body = label.chars().map(|c| sf.h_advance(font.glyph_id(c))).sum::<f32>() + 28.0;
+    cv.pm = Pixmap::new(((body + tail) * s).round() as u32, (h * s).round() as u32).unwrap();
+    let ts = Transform::from_scale(s, s);
+    let (bg, ink): ([u8; 3], [u8; 3]) = if dark { ([9, 9, 12], [242, 240, 245]) } else { ([250, 249, 252], [38, 34, 48]) };
+    let x = if tail_left { tail } else { 0.0 };
+    fill(&mut cv.pm, &rrect(x, 0.0, body, h, 12.0), &solid(bg[0], bg[1], bg[2], 255), ts);
+    let (tip, base) = if tail_left { (0.0, tail + 1.0) } else { (body + tail, body - 1.0) };
+    let mut p = PathBuilder::new();
+    p.move_to(base, h / 2.0 - 8.0);
+    p.line_to(tip, h / 2.0);
+    p.line_to(base, h / 2.0 + 8.0);
+    p.close();
+    fill(&mut cv.pm, &p.finish().unwrap(), &solid(bg[0], bg[1], bg[2], 255), ts);
+    cv.text(&label, x + body / 2.0, h / 2.0, 13.0, true, ink, Align::Center);
     cv.pm
 }

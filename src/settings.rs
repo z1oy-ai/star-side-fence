@@ -343,7 +343,7 @@ unsafe fn click(hwnd: HWND, hit: Hit) {
             let cfg = crate::config::Config { in_app: win::config().in_app, ..Default::default() };
             win::set_config(cfg, true);
         }
-        Hit::Theme(_) | Hit::Anim(_) | Hit::Spin | Hit::Mode(_) => {
+        Hit::Theme(_) | Hit::Anim(_) | Hit::Spin | Hit::Mode(_) | Hit::Dock(_) => {
             let mut cfg = win::config();
             ui::apply(&mut cfg, hit);
             win::set_config(cfg, true);

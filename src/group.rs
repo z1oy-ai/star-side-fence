@@ -115,7 +115,7 @@ unsafe fn repaint(hwnd: HWND) {
                 })
                 .collect();
             cells.push(Cell { picture: Picture::Glyph(2), label: "Добавить".into() });
-            let pm = view::render(s.scale, group.item.style, fonts, &lead, &cells, s.glow, s.open, s.from_right);
+            let pm = view::render(s.scale, win::config().round / 100.0, group.item.style, fonts, &lead, &cells, s.glow, s.open, s.from_right);
             win::present(hwnd, &pm);
         });
     });

@@ -9,7 +9,7 @@ use tiny_skia::*;
 
 /// Базовый размер окна в логических пикселях.
 pub const W: f32 = 720.0;
-pub const H: f32 = 586.0;
+pub const H: f32 = 680.0;
 pub const TITLE_H: f32 = 44.0;
 const SIDE: f32 = 176.0;
 const ROW: f32 = 38.0;
@@ -52,6 +52,7 @@ pub enum Hit {
     Reset,
     Tab(usize),
     Mode(usize),
+    Dock(usize),
     NewGroup,
     AddFolder,
     AddFile,
@@ -80,11 +81,12 @@ fn content_x(w: f32) -> (f32, f32) {
 fn track(w: f32, s: Slider) -> (f32, f32, f32) {
     let (x, cw) = content_x(w);
     let y = match s {
-        Slider::Speed => 230.0,
-        Slider::Size => 312.0,
-        Slider::Spacing => 354.0,
-        Slider::Opacity => 396.0,
-        Slider::Zoom => 438.0,
+        Slider::Speed => 310.0,
+        Slider::Size => 392.0,
+        Slider::Spacing => 434.0,
+        Slider::Opacity => 476.0,
+        Slider::Zoom => 518.0,
+        Slider::Round => 560.0,
     };
     (x + 190.0, y, cw - 190.0 - 88.0)
 }
@@ -155,12 +157,13 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
     let (x, cw) = content_x(w);
     if st.tab == 0 {
         v.extend(segments(w, 86.0, 3).enumerate().map(|(i, r)| (Hit::Theme(i), r)));
-        v.extend(segments(w, 168.0, 4).enumerate().map(|(i, r)| (Hit::Anim(i), r)));
+        v.extend(segments(w, 166.0, 2).enumerate().map(|(i, r)| (Hit::Dock(i), r)));
+        v.extend(segments(w, 248.0, 4).enumerate().map(|(i, r)| (Hit::Anim(i), r)));
         for s in crate::config::SLIDERS {
             let (tx, ty, len) = track(w, s);
             v.push((Hit::Slider(s), (tx - 10.0, ty - 14.0, len + 20.0, 28.0)));
         }
-        v.push((Hit::Spin, (x, 488.0, cw, 46.0)));
+        v.push((Hit::Spin, (x, 598.0, cw, 46.0)));
         return v;
     }
     if let View::Picker(_) = st.view {
@@ -217,6 +220,7 @@ pub fn apply(c: &mut Config, hit: Hit) {
         Hit::Anim(i) => c.anim = ANIMS[i],
         Hit::Spin => c.spin = !c.spin,
         Hit::Mode(i) => c.in_app = i == 1,
+        Hit::Dock(i) => c.dock = i == 1,
         _ => {}
     }
 }
@@ -415,16 +419,17 @@ fn caption(cv: &mut Canvas, w: f32, p: &Palette, y: f32, text: &str) {
 
 fn look_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, hover: Option<Hit>) {
     let (x, cw) = content_x(w);
-    for (title, y) in [("ТЕМА", 62.0), ("АНИМАЦИЯ", 144.0), ("ПАНЕЛЬ", 274.0)] {
+    for (title, y) in [("ТЕМА", 62.0), ("СТИЛЬ ПАНЕЛИ", 142.0), ("АНИМАЦИЯ", 224.0), ("ПАНЕЛЬ", 354.0)] {
         caption(cv, w, p, y, title);
     }
-    for r in [(x, 76.0, cw, 50.0), (x, 158.0, cw, 96.0), (x, 288.0, cw, 176.0), (x, 488.0, cw, 46.0)] {
+    for r in [(x, 76.0, cw, 50.0), (x, 156.0, cw, 50.0), (x, 238.0, cw, 96.0), (x, 368.0, cw, 218.0), (x, 598.0, cw, 46.0)] {
         cv.rect(r, 14.0, p.card);
     }
     let theme = THEMES.iter().position(|t| *t == c.theme).unwrap_or(2);
     let anim = ANIMS.iter().position(|a| *a == c.anim).unwrap_or(0);
     segmented(cv, w, p, 86.0, &["Тёмная", "Светлая", "Как в системе"], theme, hover, Hit::Theme);
-    segmented(cv, w, p, 168.0, &["Плавная", "Пружина", "Каскад", "Нет"], anim, hover, Hit::Anim);
+    segmented(cv, w, p, 166.0, &["Капсула", "У края экрана"], c.dock as usize, hover, Hit::Dock);
+    segmented(cv, w, p, 248.0, &["Плавная", "Пружина", "Каскад", "Нет"], anim, hover, Hit::Anim);
 
     for sl in crate::config::SLIDERS {
         let (tx, ty, len) = track(w, sl);
@@ -436,6 +441,7 @@ fn look_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, hover: Option<Hit>
             Slider::Spacing => ("Расстояние кнопок", format!("{v:.0}")),
             Slider::Opacity => ("Непрозрачность", format!("{v:.0}%")),
             Slider::Zoom => ("Увеличение значков", format!("{v:.0}%")),
+            Slider::Round => ("Скругление", format!("{v:.0}%")),
         };
         let q = (v - min) / (max - min);
         cv.text(name, x + 16.0, ty, 13.5, false, p.main, Align::Left);
@@ -450,13 +456,13 @@ fn look_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, hover: Option<Hit>
     }
 
     if hover == Some(Hit::Spin) {
-        cv.rect((x, 488.0, cw, 46.0), 14.0, p.over);
+        cv.rect((x, 598.0, cw, 46.0), 14.0, p.over);
     }
-    cv.text("Звезда крутится при открытии", x + 16.0, 511.0, 13.5, false, p.main, Align::Left);
+    cv.text("Звезда крутится при открытии", x + 16.0, 621.0, 13.5, false, p.main, Align::Left);
     let sx = x + cw - 58.0;
-    cv.rect((sx, 500.0, 42.0, 22.0), 11.0, if c.spin { ACCENT } else { p.line });
-    cv.dot(sx + if c.spin { 31.0 } else { 11.0 }, 511.0, 8.5, [255, 255, 255, 255]);
-    cv.text("Изменения применяются сразу", x + cw / 2.0, 560.0, 12.0, false, p.dim, Align::Center);
+    cv.rect((sx, 610.0, 42.0, 22.0), 11.0, if c.spin { ACCENT } else { p.line });
+    cv.dot(sx + if c.spin { 31.0 } else { 11.0 }, 621.0, 8.5, [255, 255, 255, 255]);
+    cv.text("Изменения применяются сразу", x + cw / 2.0, 662.0, 12.0, false, p.dim, Align::Center);
 }
 
 fn button(cv: &mut Canvas, r: R, label: &str, fill_color: [u8; 3], text: [u8; 3]) {

@@ -9,9 +9,9 @@ pub const THEMES: [Theme; 3] = [Theme::Dark, Theme::Light, Theme::System];
 pub const ANIMS: [Anim; 4] = [Anim::Smooth, Anim::Spring, Anim::Cascade, Anim::Off];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Slider { Speed, Size, Spacing, Opacity, Zoom }
+pub enum Slider { Speed, Size, Spacing, Opacity, Zoom, Round }
 
-pub const SLIDERS: [Slider; 5] = [Slider::Speed, Slider::Size, Slider::Spacing, Slider::Opacity, Slider::Zoom];
+pub const SLIDERS: [Slider; 6] = [Slider::Speed, Slider::Size, Slider::Spacing, Slider::Opacity, Slider::Zoom, Slider::Round];
 
 impl Slider {
     /// (минимум, максимум, шаг)
@@ -22,6 +22,7 @@ impl Slider {
             Slider::Spacing => (62.0, 100.0, 1.0),
             Slider::Opacity => (40.0, 100.0, 5.0),
             Slider::Zoom => (0.0, 30.0, 1.0),
+            Slider::Round => (0.0, 100.0, 5.0),
         }
     }
 
@@ -37,6 +38,7 @@ impl Slider {
             Slider::Spacing => "spacing",
             Slider::Opacity => "opacity",
             Slider::Zoom => "zoom",
+            Slider::Round => "round",
         }
     }
 }
@@ -46,6 +48,8 @@ pub struct Config {
     pub theme: Theme,
     pub anim: Anim,
     pub spin: bool,
+    pub dock: bool,   // стиль «у края экрана»
+    pub round: f32,   // скругление, %
     pub in_app: bool, // открывать папки окошком приложения
     pub speed: f32,   // множитель, 1.0 — обычная
     pub size: f32,    // %
@@ -61,6 +65,8 @@ impl Default for Config {
             anim: Anim::Smooth,
             spin: true,
             in_app: false,
+            dock: false,
+            round: 100.0,
             speed: 1.0,
             size: 100.0,
             spacing: 74.0,
@@ -83,6 +89,7 @@ impl Config {
             Slider::Spacing => self.spacing,
             Slider::Opacity => self.opacity,
             Slider::Zoom => self.zoom,
+            Slider::Round => self.round,
         }
     }
 
@@ -94,6 +101,7 @@ impl Config {
             Slider::Spacing => self.spacing = v,
             Slider::Opacity => self.opacity = v,
             Slider::Zoom => self.zoom = v,
+            Slider::Round => self.round = v,
         }
     }
 
@@ -101,8 +109,8 @@ impl Config {
         let theme = THEMES.iter().position(|x| *x == self.theme).unwrap_or(2);
         let anim = ANIMS.iter().position(|x| *x == self.anim).unwrap_or(0);
         let mut out = format!(
-            "theme={theme}\nanim={anim}\nspin={}\nin_app={}\n",
-            self.spin as u8, self.in_app as u8
+            "theme={theme}\nanim={anim}\nspin={}\nin_app={}\ndock={}\n",
+            self.spin as u8, self.in_app as u8, self.dock as u8
         );
         for s in SLIDERS {
             out += &format!("{}={}\n", s.key(), self.get(s));
@@ -122,6 +130,7 @@ impl Config {
                 "anim" => c.anim = *ANIMS.get(v as usize).unwrap_or(&c.anim),
                 "spin" => c.spin = v != 0.0,
                 "in_app" => c.in_app = v != 0.0,
+                "dock" => c.dock = v != 0.0,
                 _ => {
                     if let Some(s) = SLIDERS.into_iter().find(|s| s.key() == key) {
                         c.set(s, v);

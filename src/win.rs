@@ -1,7 +1,7 @@
 use crate::config::{Anim, Config, Theme};
 use crate::items::{self, Item, Kind};
 use crate::ui::View;
-use crate::{draw, folder, group, settings, shell};
+use crate::{draw, folder, group, settings, shell, tip};
 use std::rc::Rc;
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
@@ -38,6 +38,7 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
     static CONFIG: Cell<Option<Config>> = const { Cell::new(None) };
     static PANEL: Cell<isize> = const { Cell::new(0) };
+    static DOCK_LEFT: Cell<bool> = const { Cell::new(true) };
     static ITEMS: RefCell<Option<Rc<Vec<Loaded>>>> = const { RefCell::new(None) };
 }
 
@@ -139,10 +140,10 @@ pub fn set_config(c: Config, save: bool) {
     let hwnd = PANEL.get() as HWND;
     let target = STATE.with_borrow_mut(|st| unsafe {
         st.scale = panel_scale(hwnd);
-        repaint(hwnd, st);
         let mut r: RECT = std::mem::zeroed();
         GetWindowRect(hwnd, &mut r);
         let (x, y) = clamp(r.left, r.top, st.scale);
+        repaint(hwnd, st);
         (x != r.left || y != r.top).then_some((x, y))
     });
     if let Some((x, y)) = target {
@@ -280,10 +281,16 @@ unsafe fn clamp(x: i32, y: i32, scale: f32) -> (i32, i32) {
         return (x, y);
     }
     let r = mi.rcWork;
-    (
-        x.min(r.right - w as i32).max(r.left),
-        y.min(r.bottom - h as i32).max(r.top),
-    )
+    let y = y.min(r.bottom - h as i32).max(r.top);
+    if config().dock {
+        // прилипаем к тому краю, к которому панель ближе
+        let left = x + (w as i32) / 2 < (r.left + r.right) / 2;
+        DOCK_LEFT.set(left);
+        let pad = (draw::PAD * scale).round() as i32;
+        let body = ((draw::PAD + draw::W) * scale).round() as i32;
+        return (if left { r.left - pad } else { r.right - body }, y);
+    }
+    (x.min(r.right - w as i32).max(r.left), y)
 }
 
 /// Переносит картинку в GDI-битмап: (контекст, битмап, прежний объект).
@@ -330,6 +337,8 @@ unsafe fn repaint(hwnd: HWND, st: &State) {
         }
     }));
     let pm = draw::render(st.scale, &draw::Frame {
+        round: c.round / 100.0,
+        dock: c.dock.then(|| DOCK_LEFT.get()),
         faces: &faces,
         t: st.t,
         anim: c.anim,
@@ -404,6 +413,16 @@ unsafe fn anchor(hwnd: HWND, i: usize) -> RECT {
         right: r.left + ((draw::PAD + draw::W) * s) as i32,
         top: r.top + ((cy - draw::BTN_R) * s) as i32,
         bottom: r.top + ((cy + draw::BTN_R) * s) as i32,
+    }
+}
+
+/// Подсказка с названием кнопки — только у панели, пристыкованной к краю.
+unsafe fn show_tip(hwnd: HWND, hover: Option<usize>) {
+    let c = config();
+    let name = hover.filter(|&i| i > 0).and_then(|i| loaded().get(i - 1).map(|l| (i, l.item.title())));
+    match name {
+        Some((i, title)) if c.dock => tip::show(&title, anchor(hwnd, i), DOCK_LEFT.get(), is_dark(&c)),
+        _ => tip::hide(),
     }
 }
 
@@ -503,24 +522,35 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             TrackMouseEvent(&mut track);
             let mut cursor = POINT { x: 0, y: 0 };
             GetCursorPos(&mut cursor);
+            let mut return_tip = None;
             let target = STATE.with_borrow_mut(|st| {
                 if let Some((from, win)) = st.drag_from {
                     let (dx, dy) = (cursor.x - from.x, cursor.y - from.y);
                     if st.dragged || dx.abs() > 5 || dy.abs() > 5 {
                         st.dragged = true;
                         st.pressed = None;
-                        return Some(clamp(win.x + dx, win.y + dy, st.scale));
+                        tip::hide();
+                        let was = DOCK_LEFT.get();
+                        let to = clamp(win.x + dx, win.y + dy, st.scale);
+                        if was != DOCK_LEFT.get() {
+                            repaint(hwnd, st);
+                        }
+                        return Some(to);
                     }
                 }
                 let hover = button_at(st, lp);
                 if hover != st.hover {
                     st.hover = hover;
                     animate(hwnd, st);
+                    return_tip = Some(hover);
                 }
                 None
             });
             if let Some((x, y)) = target {
                 SetWindowPos(hwnd, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            if let Some(hover) = return_tip {
+                show_tip(hwnd, hover);
             }
             0
         }
@@ -538,6 +568,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 (clicked, st.dragged)
             });
             ReleaseCapture();
+            tip::hide();
             if dragged {
                 let mut rect: RECT = std::mem::zeroed();
                 GetWindowRect(hwnd, &mut rect);
@@ -568,6 +599,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_MOUSELEAVE => {
+            tip::hide();
             STATE.with_borrow_mut(|st| {
                 st.hover = None;
                 animate(hwnd, st);
@@ -603,6 +635,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_RBUTTONUP => {
+            tip::hide();
             match STATE.with_borrow(|st| button_at(st, lp)) {
                 Some(i) if i > 0 => item_menu(hwnd, i - 1),
                 _ => star_menu(hwnd),

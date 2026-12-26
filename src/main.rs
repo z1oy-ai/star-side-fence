@@ -17,6 +17,8 @@ mod settings;
 #[cfg(windows)]
 mod shell;
 #[cfg(windows)]
+mod tip;
+#[cfg(windows)]
 mod win;
 
 #[cfg(windows)]
@@ -39,7 +41,7 @@ fn main() {
             hover[i] = 1.0;
         }
         let faces: Vec<draw::Face> = (0..5).map(draw::Face::Glyph).collect();
-        draw::render(S, &draw::Frame { faces: &faces, t, anim, dark, spin: true, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None })
+        draw::render(S, &draw::Frame { round: 1.0, dock: None, faces: &faces, t, anim, dark, spin: true, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None })
     };
     let canvas = |w: u32, h: u32| {
         let mut bg = Pixmap::new(w, h).unwrap();
@@ -127,7 +129,7 @@ fn main() {
             .collect()
     };
     let menus: Vec<Pixmap> = (0..3)
-        .map(|style| group_ui::render(1.5, style, &fonts, &group_ui::Picture::Glyph(6), &cells(), (0.0, 1.0), 1.0, false))
+        .map(|style| group_ui::render(1.5, 1.0, style, &fonts, &group_ui::Picture::Glyph(6), &cells(), (0.0, 1.0), 1.0, false))
         .collect();
     let (mw, mh) = (menus[0].width(), menus[0].height());
     let mut all = Pixmap::new(mw + 60, mh * 3 + 60).unwrap();
@@ -136,6 +138,26 @@ fn main() {
         all.draw_pixmap(30, 30 + (i as u32 * mh) as i32, m.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
     all.save_png("docs/groups.png").unwrap();
+
+    // панель у края экрана: тёмная и светлая, со скруглением и без
+    let faces: Vec<draw::Face> = (0..5).map(draw::Face::Glyph).collect();
+    let (dw, dh) = draw::size(1.5, 5, 74.0);
+    let mut dock = Pixmap::new(760, dh + 40).unwrap();
+    dock.fill(Color::from_rgba8(92, 170, 205, 255));
+    let edge = ((draw::PAD + draw::W) * 1.5) as i32;
+    let pad = (draw::PAD * 1.5) as i32;
+    let shots = [(Some(true), true, 1.0, -pad), (None, false, 0.45, 230), (None, true, 0.0, 430), (Some(false), false, 1.0, 760 - edge)];
+    for (side, dark, round, x) in shots {
+        let mut hover = [0.0; draw::MAX];
+        hover[2] = 1.0;
+        let f = draw::Frame { round, dock: side, faces: &faces, t: 1.0, anim: Anim::Smooth, dark, spin: true, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None };
+        dock.draw_pixmap(x, 20, draw::render(1.5, &f).as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    }
+    let tip = group_ui::tooltip(1.5, &fonts, true, "Discord", true);
+    let (_, cy) = draw::center(2, 74.0);
+    dock.draw_pixmap(edge - pad + 8, 20 + (cy * 1.5) as i32 - tip.height() as i32 / 2, tip.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    let _ = dw;
+    dock.save_png("docs/dock.png").unwrap();
     let entry = |name: &str, dir| folder_ui::Entry { name: name.into(), dir, icon: None };
     let list = [entry("Моды", true), entry("Скриншоты", true), entry("заметки.txt", false), entry("очень длинное название файла для проверки обрезки.docx", false)];
     folder_ui::render(1.25, true, &fonts, "Игры", true, &list, 0, folder_ui::Hit::Row(1)).save_png("docs/folder.png").unwrap();
