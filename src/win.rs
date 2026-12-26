@@ -15,6 +15,7 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const TIMER: usize = 1;
+const BASE_SIZE: f32 = 0.75; // «100%» на ползунке
 
 #[derive(Default)]
 struct State {
@@ -50,13 +51,32 @@ pub fn config() -> Config {
     })
 }
 
-pub fn set_config(c: Config) {
+/// Применяет настройки сразу; на диск пишет только при `save`,
+/// чтобы не записывать файл на каждое движение ползунка.
+pub fn set_config(c: Config, save: bool) {
     CONFIG.set(Some(c));
-    if let Some(f) = data_file("sidebar_settings.txt") {
-        let _ = std::fs::write(f, c.to_text());
+    if save {
+        if let Some(f) = data_file("sidebar_settings.txt") {
+            let _ = std::fs::write(f, c.to_text());
+        }
     }
     let hwnd = PANEL.get() as HWND;
-    STATE.with_borrow(|st| unsafe { repaint(hwnd, st) });
+    let target = STATE.with_borrow_mut(|st| unsafe {
+        st.scale = panel_scale(hwnd);
+        repaint(hwnd, st);
+        let mut r: RECT = std::mem::zeroed();
+        GetWindowRect(hwnd, &mut r);
+        let (x, y) = clamp(r.left, r.top, st.scale);
+        (x != r.left || y != r.top).then_some((x, y))
+    });
+    if let Some((x, y)) = target {
+        unsafe { SetWindowPos(hwnd, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+    }
+}
+
+/// Масштаб панели: DPI экрана × базовый размер × ползунок «Размер».
+unsafe fn panel_scale(hwnd: HWND) -> f32 {
+    GetDpiForWindow(hwnd) as f32 / 96.0 * BASE_SIZE * config().size / 100.0
 }
 
 /// Тёмная ли сейчас тема (с учётом «как в системе»).
@@ -143,7 +163,7 @@ fn load_pos() -> Option<(i32, i32)> {
 
 /// Держит раскрытую панель целиком в рабочей области ближайшего монитора.
 unsafe fn clamp(x: i32, y: i32, scale: f32) -> (i32, i32) {
-    let (w, h) = draw::size(scale);
+    let (w, h) = draw::size(scale, config().spacing);
     let mon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
     let mut mi: MONITORINFO = std::mem::zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
@@ -188,7 +208,9 @@ unsafe fn repaint(hwnd: HWND, st: &State) {
         anim: c.anim,
         dark: is_dark(&c),
         spin: c.spin,
-        zoom: c.zoom,
+        zoom: c.zoom / 100.0,
+        step: c.spacing,
+        opacity: c.opacity / 100.0,
         hover: st.glow,
         pressed: st.pressed,
     });
@@ -225,7 +247,7 @@ fn advance(st: &mut State, dt: f32) -> bool {
     let mut done = st.t == target;
     for i in 0..draw::COUNT {
         let want = if st.hover == Some(i) { 1.0 } else { 0.0 };
-        let step = if c.anim == Anim::Off { 1.0 } else { dt * 7.0 * [0.6, 1.0, 1.7][c.speed] };
+        let step = if c.anim == Anim::Off { 1.0 } else { dt * 7.0 * c.speed };
         st.glow[i] = if want > st.glow[i] { (st.glow[i] + step).min(want) } else { (st.glow[i] - step).max(want) };
         done &= st.glow[i] == want;
     }
@@ -236,7 +258,7 @@ fn advance(st: &mut State, dt: f32) -> bool {
 fn button_at(st: &State, lp: LPARAM) -> Option<usize> {
     let x = (lp & 0xffff) as i16 as f32 / st.scale;
     let y = ((lp >> 16) & 0xffff) as i16 as f32 / st.scale;
-    draw::hit(x, y, st.open && st.t >= 1.0)
+    draw::hit(x, y, st.open && st.t >= 1.0, config().spacing)
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -366,7 +388,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_DPICHANGED => {
             STATE.with_borrow_mut(|st| {
-                st.scale = (wp & 0xffff) as f32 / 96.0;
+                st.scale = (wp & 0xffff) as f32 / 96.0 * BASE_SIZE * config().size / 100.0;
                 repaint(hwnd, st);
             });
             0
@@ -410,14 +432,14 @@ pub fn run() {
             return;
         }
 
-        let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+        let scale = panel_scale(hwnd);
         let (x, y) = load_pos().unwrap_or_else(|| {
-            let h = draw::size(scale).1 as i32;
+            let h = draw::size(scale, config().spacing).1 as i32;
             (16, (GetSystemMetrics(SM_CYSCREEN) - h) / 2)
         });
         let (x, y) = clamp(x, y, scale);
         SetWindowPos(hwnd, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        let scale = GetDpiForWindow(hwnd) as f32 / 96.0; // мог смениться монитор
+        let scale = panel_scale(hwnd); // мог смениться монитор
         STATE.with_borrow_mut(|st| {
             st.scale = scale;
             repaint(hwnd, st);

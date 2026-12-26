@@ -21,14 +21,14 @@ fn main() {
     use tiny_skia::*;
 
     const S: f32 = 1.5;
-    let (pw, ph) = draw::size(S);
+    let (pw, ph) = draw::size(S, 74.0);
 
     let frame = |t: f32, dark: bool, anim: Anim, hv: Option<usize>| {
         let mut hover = [0.0; draw::COUNT];
         if let Some(i) = hv {
             hover[i] = 1.0;
         }
-        draw::render(S, &draw::Frame { t, anim, dark, spin: true, zoom: true, hover, pressed: None })
+        draw::render(S, &draw::Frame { t, anim, dark, spin: true, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None })
     };
     let canvas = |w: u32, h: u32| {
         let mut bg = Pixmap::new(w, h).unwrap();
@@ -75,5 +75,16 @@ fn main() {
         put(&mut bg, &frame(t, false, Anim::Spring, None), 30, 20);
         put(&mut bg, &frame(t, true, Anim::Cascade, None), pw as i32 + 60, 20);
         bg.save_png(format!("target/frame{n:02}.png")).unwrap();
+    }
+
+    // окно настроек в обеих темах
+    let font = |name: &str| {
+        let data = std::fs::read(format!("/usr/share/fonts/truetype/{name}")).expect("font");
+        ab_glyph::FontVec::try_from_vec(data).unwrap()
+    };
+    let fonts = ui::Fonts { regular: font("dejavu/DejaVuSans.ttf"), bold: font("dejavu/DejaVuSans-Bold.ttf") };
+    let cfg = config::Config::default();
+    for (dark, name, hv) in [(true, "settings-dark", Some(ui::Hit::Close)), (false, "settings-light", None)] {
+        ui::render(ui::W, ui::H, 1.25, dark, &cfg, hv, &fonts).save_png(format!("docs/{name}.png")).unwrap();
     }
 }

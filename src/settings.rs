@@ -1,34 +1,67 @@
-//! Окно настроек.
-use crate::config::Config;
-use crate::ui;
+//! Окно настроек: без системной рамки, всё рисуется в `ui`.
+use crate::config::Slider;
+use crate::ui::{self, Hit};
 use crate::win::{self, wide};
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 thread_local! {
     static WINDOW: Cell<isize> = const { Cell::new(0) };
-    static HOVER: Cell<Option<ui::Click>> = const { Cell::new(None) };
+    static HOVER: Cell<Option<Hit>> = const { Cell::new(None) };
+    static DRAG: Cell<Option<Slider>> = const { Cell::new(None) };
+    static PRESSED: Cell<Option<Hit>> = const { Cell::new(None) };
+    static FONTS: OnceCell<Option<ui::Fonts>> = const { OnceCell::new() };
 }
 
 fn current() -> HWND {
     WINDOW.get() as HWND
 }
 
+fn load_fonts() -> Option<ui::Fonts> {
+    let dir = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
+    let dir = std::path::Path::new(&dir).join("Fonts");
+    let load = |names: &[&str]| {
+        names
+            .iter()
+            .filter_map(|n| std::fs::read(dir.join(n)).ok())
+            .find_map(|data| ab_glyph::FontVec::try_from_vec(data).ok())
+    };
+    Some(ui::Fonts {
+        regular: load(&["segoeui.ttf", "arial.ttf"])?,
+        bold: load(&["seguisb.ttf", "segoeuib.ttf", "arialbd.ttf"])?,
+    })
+}
+
+/// Масштаб и логический размер окна. Если окно меньше макета — сжимаем.
+unsafe fn metrics(hwnd: HWND) -> (f32, f32, f32) {
+    let mut r: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut r);
+    let (pw, ph) = (r.right as f32, r.bottom as f32);
+    let dpi = GetDpiForWindow(hwnd) as f32 / 96.0;
+    let s = dpi.min(pw / ui::W).min(ph / ui::H).max(0.3);
+    (s, pw / s, ph / s)
+}
+
 pub unsafe fn refresh() {
     let hwnd = current();
     if !hwnd.is_null() {
-        let dark = win::is_dark(&win::config()) as i32;
-        // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE: тёмный заголовок окна
-        DwmSetWindowAttribute(hwnd, 20, &dark as *const i32 as *const _, 4);
         InvalidateRect(hwnd, null(), 0);
     }
+}
+
+unsafe fn work_area(hwnd: HWND) -> (RECT, RECT) {
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+    (mi.rcWork, mi.rcMonitor)
 }
 
 pub unsafe fn open() {
@@ -48,96 +81,66 @@ pub unsafe fn open() {
 
     let title = wide("Настройки");
     let hwnd = CreateWindowExW(
-        WS_EX_TOPMOST,
+        0,
         class.as_ptr(),
         title.as_ptr(),
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, 100, 100,
+        WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
+        0, 0, 100, 100,
         null_mut(), null_mut(), instance, null(),
     );
     if hwnd.is_null() {
         return;
     }
     WINDOW.set(hwnd as isize);
-    let dpi = GetDpiForWindow(hwnd);
-    let s = dpi as f32 / 96.0;
-    let mut r = RECT { left: 0, top: 0, right: (ui::W * s).round() as i32, bottom: (ui::H * s).round() as i32 };
-    AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, 0, WS_EX_TOPMOST, dpi);
-    let (w, h) = (r.right - r.left, r.bottom - r.top);
-    let x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
-    let y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    SetWindowPos(hwnd, null_mut(), x, y, w, h, SWP_NOZORDER);
-    refresh();
+    // скруглённые углы в Windows 11 (DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND)
+    let round: i32 = 2;
+    DwmSetWindowAttribute(hwnd, 33, &round as *const i32 as *const _, 4);
+
+    let s = GetDpiForWindow(hwnd) as f32 / 96.0;
+    let (area, _) = work_area(hwnd);
+    let (aw, ah) = ((area.right - area.left) as f32, (area.bottom - area.top) as f32);
+    let fit = s.min(aw / ui::W).min(ah / ui::H);
+    let (w, h) = ((ui::W * fit).round() as i32, (ui::H * fit).round() as i32);
+    let x = area.left + (area.right - area.left - w) / 2;
+    let y = area.top + (area.bottom - area.top - h) / 2;
+    SetWindowPos(hwnd, HWND_TOP, x, y, w, h, 0);
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
-}
-
-unsafe fn text(dc: HDC, s: f32, t: &str, rect: (f32, f32, f32, f32), color: u32, bold: bool, center: bool) {
-    let face = wide("Segoe UI");
-    let font = CreateFontW(
-        -(15.0 * s).round() as i32, 0, 0, 0,
-        if bold { 600 } else { 400 },
-        0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, face.as_ptr(),
-    );
-    let old = SelectObject(dc, font);
-    SetTextColor(dc, color);
-    let (x, y, w, h) = rect;
-    let mut r = RECT {
-        left: (x * s) as i32,
-        top: (y * s) as i32,
-        right: ((x + w) * s) as i32,
-        bottom: ((y + h) * s) as i32,
-    };
-    let t = wide(t);
-    let flags = DT_SINGLELINE | DT_VCENTER | if center { DT_CENTER } else { DT_LEFT };
-    DrawTextW(dc, t.as_ptr(), -1, &mut r, flags);
-    SelectObject(dc, old);
-    DeleteObject(font);
 }
 
 unsafe fn paint(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let dc = BeginPaint(hwnd, &mut ps);
-    let s = GetDpiForWindow(hwnd) as f32 / 96.0;
-    let cfg: Config = win::config();
-    let dark = win::is_dark(&cfg);
-    let pm = ui::render(s, dark, &cfg, HOVER.get());
-    let (w, h) = (pm.width() as i32, pm.height() as i32);
-    if let Some((mem, bmp, old)) = win::bitmap(&pm) {
-        SetBkMode(mem, TRANSPARENT as i32);
-        // цвета в GDI идут в порядке 0x00BBGGRR
-        let main = if dark { 0x00F2EEF0 } else { 0x00281E20 };
-        for l in ui::labels() {
-            text(mem, s, l.text, (l.x, l.y, 300.0, 24.0), main, l.bold, false);
+    let (s, w, h) = metrics(hwnd);
+    let cfg = win::config();
+    FONTS.with(|f| {
+        let Some(fonts) = f.get_or_init(load_fonts) else { return };
+        let pm = ui::render(w, h, s, win::is_dark(&cfg), &cfg, HOVER.get(), fonts);
+        if let Some((mem, bmp, old)) = win::bitmap(&pm) {
+            BitBlt(dc, 0, 0, pm.width() as i32, pm.height() as i32, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, old);
+            DeleteObject(bmp);
+            DeleteDC(mem);
         }
-        for it in ui::items(&cfg) {
-            let (x, y, w, h) = it.rect;
-            if ui::is_toggle(it.click) {
-                text(mem, s, it.label, (x + 14.0, y, w - 70.0, h), main, false, false);
-            } else {
-                let color = if it.on { 0x00FFFFFF } else { main };
-                text(mem, s, it.label, it.rect, color, false, true);
-            }
-        }
-        BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-        SelectObject(mem, old);
-        DeleteObject(bmp);
-        DeleteDC(mem);
-    }
+    });
     EndPaint(hwnd, &ps);
 }
 
-unsafe fn item_at(hwnd: HWND, lp: LPARAM) -> Option<ui::Click> {
-    let s = GetDpiForWindow(hwnd) as f32 / 96.0;
+/// Курсор в логических координатах и что под ним.
+unsafe fn under(hwnd: HWND, lp: LPARAM) -> (f32, f32, Option<Hit>) {
+    let (s, w, _) = metrics(hwnd);
     let px = (lp & 0xffff) as i16 as f32 / s;
     let py = ((lp >> 16) & 0xffff) as i16 as f32 / s;
-    ui::items(&win::config())
-        .into_iter()
-        .find(|i| {
-            let (x, y, w, h) = i.rect;
-            px >= x && px < x + w && py >= y && py < y + h
-        })
-        .map(|i| i.click)
+    (px, w, ui::hit(w, px, py))
+}
+
+unsafe fn slide(hwnd: HWND, slider: Slider, w: f32, px: f32) {
+    let mut cfg = win::config();
+    cfg.set(slider, ui::value_at(w, slider, px));
+    if cfg != win::config() {
+        win::set_config(cfg, false);
+        InvalidateRect(hwnd, null(), 0);
+    }
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -147,20 +150,92 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_ERASEBKGND => 1,
+        WM_NCHITTEST => {
+            // заголовок (кроме кружков) тащит окно
+            let mut p = POINT { x: (lp & 0xffff) as i16 as i32, y: ((lp >> 16) & 0xffff) as i16 as i32 };
+            ScreenToClient(hwnd, &mut p);
+            let (s, w, _) = metrics(hwnd);
+            let (x, y) = (p.x as f32 / s, p.y as f32 / s);
+            if y < ui::TITLE_H && ui::hit(w, x, y).is_none() {
+                HTCAPTION as LRESULT
+            } else {
+                HTCLIENT as LRESULT
+            }
+        }
+        WM_GETMINMAXINFO => {
+            // без рамки окно развернулось бы поверх панели задач
+            let info = &mut *(lp as *mut MINMAXINFO);
+            let (work, monitor) = work_area(hwnd);
+            info.ptMaxPosition = POINT { x: work.left - monitor.left, y: work.top - monitor.top };
+            info.ptMaxSize = POINT { x: work.right - work.left, y: work.bottom - work.top };
+            0
+        }
+        WM_SIZE => {
+            InvalidateRect(hwnd, null(), 0);
+            0
+        }
         WM_MOUSEMOVE => {
-            let h = item_at(hwnd, lp);
-            if h != HOVER.get() {
-                HOVER.set(h);
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            TrackMouseEvent(&mut track);
+            let (px, w, hit) = under(hwnd, lp);
+            if let Some(slider) = DRAG.get() {
+                slide(hwnd, slider, w, px);
+            } else if hit != HOVER.get() {
+                HOVER.set(hit);
                 InvalidateRect(hwnd, null(), 0);
             }
             0
         }
+        WM_MOUSELEAVE => {
+            HOVER.set(None);
+            InvalidateRect(hwnd, null(), 0);
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let (px, w, hit) = under(hwnd, lp);
+            PRESSED.set(hit);
+            if let Some(Hit::Slider(slider)) = hit {
+                DRAG.set(Some(slider));
+                SetCapture(hwnd);
+                slide(hwnd, slider, w, px);
+            }
+            0
+        }
         WM_LBUTTONUP => {
-            if let Some(click) = item_at(hwnd, lp) {
-                let mut cfg = win::config();
-                ui::apply(&mut cfg, click);
-                win::set_config(cfg);
-                refresh();
+            if DRAG.get().is_some() {
+                ReleaseCapture(); // сохранение — в WM_CAPTURECHANGED
+                return 0;
+            }
+            let (_, _, hit) = under(hwnd, lp);
+            let pressed = PRESSED.take();
+            match hit.filter(|h| pressed == Some(*h)) {
+                Some(Hit::Close) => {
+                    DestroyWindow(hwnd);
+                }
+                Some(Hit::Minimize) => {
+                    ShowWindow(hwnd, SW_MINIMIZE);
+                }
+                Some(Hit::Maximize) => {
+                    ShowWindow(hwnd, if IsZoomed(hwnd) != 0 { SW_RESTORE } else { SW_MAXIMIZE });
+                }
+                Some(other) => {
+                    let mut cfg = win::config();
+                    ui::apply(&mut cfg, other);
+                    win::set_config(cfg, true);
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                None => {}
+            }
+            0
+        }
+        WM_CAPTURECHANGED => {
+            if DRAG.take().is_some() {
+                win::set_config(win::config(), true);
             }
             0
         }
@@ -171,6 +246,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_DESTROY => {
             WINDOW.set(0);
             HOVER.set(None);
+            DRAG.set(None);
             0
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),

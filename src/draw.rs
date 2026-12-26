@@ -5,13 +5,16 @@ use tiny_skia::*;
 pub const PAD: f32 = 14.0; // поле под тень
 pub const W: f32 = 64.0;
 pub const H_CLOSED: f32 = 64.0;
-pub const STEP: f32 = 82.0; // расстояние между кнопками
 pub const COUNT: usize = 5;
-pub const H_OPEN: f32 = H_CLOSED + STEP * (COUNT - 1) as f32;
 pub const BTN_R: f32 = 28.0;
 
-pub fn center(i: usize) -> (f32, f32) {
-    (PAD + W / 2.0, PAD + H_CLOSED / 2.0 + STEP * i as f32)
+/// `step` — расстояние между центрами кнопок.
+pub fn center(i: usize, step: f32) -> (f32, f32) {
+    (PAD + W / 2.0, PAD + H_CLOSED / 2.0 + step * i as f32)
+}
+
+fn h_open(step: f32) -> f32 {
+    H_CLOSED + step * (COUNT - 1) as f32
 }
 
 const EXTRA: f32 = 30.0; // запас снизу под «пружину»
@@ -26,7 +29,7 @@ fn ease_back(x: f32) -> f32 {
 }
 
 /// Высота панели при прогрессе раскрытия t (0..1).
-pub fn height(t: f32, anim: Anim, spin: bool) -> f32 {
+pub fn height(t: f32, anim: Anim, spin: bool, step: f32) -> f32 {
     // если звезда крутится, панель начинает расти чуть позже
     let t = if spin { ((t - 0.18) / 0.82).clamp(0.0, 1.0) } else { t };
     let e = match anim {
@@ -35,14 +38,14 @@ pub fn height(t: f32, anim: Anim, spin: bool) -> f32 {
         Anim::Cascade => ease_out(t / 0.45),
         Anim::Off => t,
     };
-    H_CLOSED + (H_OPEN - H_CLOSED) * e
+    H_CLOSED + (h_open(step) - H_CLOSED) * e
 }
 
 /// Какая кнопка под точкой (логические координаты окна).
-pub fn hit(x: f32, y: f32, open: bool) -> Option<usize> {
+pub fn hit(x: f32, y: f32, open: bool, step: f32) -> Option<usize> {
     let n = if open { COUNT } else { 1 };
     (0..n).find(|&i| {
-        let (cx, cy) = center(i);
+        let (cx, cy) = center(i, step);
         (x - cx).powi(2) + (y - cy).powi(2) <= BTN_R * BTN_R
     })
 }
@@ -169,8 +172,8 @@ fn icon(i: usize, s: f32) -> Pixmap {
     pm
 }
 
-pub fn size(s: f32) -> (u32, u32) {
-    (((W + PAD * 2.0) * s).ceil() as u32, ((H_OPEN + PAD * 2.0 + EXTRA) * s).ceil() as u32)
+pub fn size(s: f32, step: f32) -> (u32, u32) {
+    (((W + PAD * 2.0) * s).ceil() as u32, ((h_open(step) + PAD * 2.0 + EXTRA) * s).ceil() as u32)
 }
 
 pub struct Frame {
@@ -178,16 +181,18 @@ pub struct Frame {
     pub anim: Anim,
     pub dark: bool,
     pub spin: bool,
-    pub zoom: bool,
+    pub zoom: f32,    // насколько растёт значок под курсором (0.14 = на 14%)
+    pub step: f32,    // расстояние между кнопками
+    pub opacity: f32, // 0..1
     pub hover: [f32; COUNT], // 0..1, плавная подсветка каждой кнопки
     pub pressed: Option<usize>,
 }
 
 pub fn render(s: f32, f: &Frame) -> Pixmap {
-    let (pw, ph) = size(s);
+    let (pw, ph) = size(s, f.step);
     let mut pm = Pixmap::new(pw, ph).unwrap();
     let ts = Transform::from_scale(s, s);
-    let h = height(f.t, f.anim, f.spin);
+    let h = height(f.t, f.anim, f.spin, f.step);
 
     for n in (1..=10).rev() {
         let g = n as f32;
@@ -217,7 +222,7 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
     stroke(&mut pm, &edge, &vgrad(PAD * s, (PAD + h) * s, rim_stops), 1.5 * s, Transform::identity());
 
     for i in 0..COUNT {
-        let (cx, mut cy) = center(i);
+        let (cx, mut cy) = center(i, f.step);
         let mut alpha = 1.0;
         let mut k = 1.0;
         if i > 0 {
@@ -252,9 +257,7 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
             let c = circle(cx, cy, r);
             fill(&mut pm, &c, &solid(255, 255, 255, (a * hv * alpha) as u8), ts);
         }
-        if f.zoom {
-            k *= 1.0 + 0.14 * ease_out(hv);
-        }
+        k *= 1.0 + f.zoom * ease_out(hv);
         if is_down {
             k *= 0.88;
         }
@@ -280,6 +283,12 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
             tr = tr.post_concat(Transform::from_rotate_at(angle, cx * s, cy * s));
         }
         pm.draw_pixmap(0, 0, ic.as_ref(), &pp, tr, None);
+    }
+    if f.opacity < 1.0 {
+        // цвета уже умножены на альфу, поэтому гасим все четыре канала
+        for v in pm.data_mut() {
+            *v = (*v as f32 * f.opacity) as u8;
+        }
     }
     pm
 }

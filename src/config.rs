@@ -1,52 +1,128 @@
-//! Настройки: хранятся в %APPDATA%\sidebar_settings.txt
+//! Настройки: хранятся в %APPDATA%\sidebar_settings.txt строками «ключ=значение».
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Theme { Dark, Light, System }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Anim { Smooth, Spring, Cascade, Off }
 
+pub const THEMES: [Theme; 3] = [Theme::Dark, Theme::Light, Theme::System];
+pub const ANIMS: [Anim; 4] = [Anim::Smooth, Anim::Spring, Anim::Cascade, Anim::Off];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Slider { Speed, Size, Spacing, Opacity, Zoom }
+
+pub const SLIDERS: [Slider; 5] = [Slider::Speed, Slider::Size, Slider::Spacing, Slider::Opacity, Slider::Zoom];
+
+impl Slider {
+    /// (минимум, максимум, шаг)
+    pub fn range(self) -> (f32, f32, f32) {
+        match self {
+            Slider::Speed => (0.5, 5.0, 0.1),
+            Slider::Size => (70.0, 160.0, 5.0),
+            Slider::Spacing => (62.0, 100.0, 1.0),
+            Slider::Opacity => (40.0, 100.0, 5.0),
+            Slider::Zoom => (0.0, 30.0, 1.0),
+        }
+    }
+
+    pub fn snap(self, v: f32) -> f32 {
+        let (min, max, step) = self.range();
+        (min + ((v - min) / step).round() * step).clamp(min, max)
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Slider::Speed => "speed",
+            Slider::Size => "size",
+            Slider::Spacing => "spacing",
+            Slider::Opacity => "opacity",
+            Slider::Zoom => "zoom",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Config {
     pub theme: Theme,
     pub anim: Anim,
-    pub speed: usize, // 0 медленно, 1 обычно, 2 быстро
     pub spin: bool,
-    pub zoom: bool,
+    pub speed: f32,   // множитель, 1.0 — обычная
+    pub size: f32,    // %
+    pub spacing: f32, // расстояние между кнопками
+    pub opacity: f32, // %
+    pub zoom: f32,    // % увеличения значка под курсором
 }
-
-pub const THEMES: [Theme; 3] = [Theme::Dark, Theme::Light, Theme::System];
-pub const ANIMS: [Anim; 4] = [Anim::Smooth, Anim::Spring, Anim::Cascade, Anim::Off];
 
 impl Default for Config {
     fn default() -> Self {
-        Config { theme: Theme::System, anim: Anim::Smooth, speed: 1, spin: true, zoom: true }
+        Config {
+            theme: Theme::System,
+            anim: Anim::Smooth,
+            spin: true,
+            speed: 1.0,
+            size: 100.0,
+            spacing: 74.0,
+            opacity: 100.0,
+            zoom: 14.0,
+        }
     }
 }
 
 impl Config {
     /// Длительность раскрытия в секундах.
     pub fn duration(&self) -> f32 {
-        [0.9, 0.55, 0.3][self.speed.min(2)]
+        0.55 / self.speed
+    }
+
+    pub fn get(&self, s: Slider) -> f32 {
+        match s {
+            Slider::Speed => self.speed,
+            Slider::Size => self.size,
+            Slider::Spacing => self.spacing,
+            Slider::Opacity => self.opacity,
+            Slider::Zoom => self.zoom,
+        }
+    }
+
+    pub fn set(&mut self, s: Slider, v: f32) {
+        let v = s.snap(v);
+        match s {
+            Slider::Speed => self.speed = v,
+            Slider::Size => self.size = v,
+            Slider::Spacing => self.spacing = v,
+            Slider::Opacity => self.opacity = v,
+            Slider::Zoom => self.zoom = v,
+        }
     }
 
     pub fn to_text(&self) -> String {
-        let t = THEMES.iter().position(|x| *x == self.theme).unwrap_or(2);
-        let a = ANIMS.iter().position(|x| *x == self.anim).unwrap_or(0);
-        format!("{t} {a} {} {} {}", self.speed, self.spin as u8, self.zoom as u8)
+        let theme = THEMES.iter().position(|x| *x == self.theme).unwrap_or(2);
+        let anim = ANIMS.iter().position(|x| *x == self.anim).unwrap_or(0);
+        let mut out = format!("theme={theme}\nanim={anim}\nspin={}\n", self.spin as u8);
+        for s in SLIDERS {
+            out += &format!("{}={}\n", s.key(), self.get(s));
+        }
+        out
     }
 
     pub fn from_text(text: &str) -> Self {
-        let v: Vec<usize> = text.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-        let d = Config::default();
-        if v.len() < 5 {
-            return d;
+        let mut c = Config::default();
+        for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
+            let Ok(v) = value.trim().parse::<f32>() else { continue };
+            if !v.is_finite() {
+                continue;
+            }
+            match key {
+                "theme" => c.theme = *THEMES.get(v as usize).unwrap_or(&c.theme),
+                "anim" => c.anim = *ANIMS.get(v as usize).unwrap_or(&c.anim),
+                "spin" => c.spin = v != 0.0,
+                _ => {
+                    if let Some(s) = SLIDERS.into_iter().find(|s| s.key() == key) {
+                        c.set(s, v);
+                    }
+                }
+            }
         }
-        Config {
-            theme: *THEMES.get(v[0]).unwrap_or(&d.theme),
-            anim: *ANIMS.get(v[1]).unwrap_or(&d.anim),
-            speed: v[2].min(2),
-            spin: v[3] != 0,
-            zoom: v[4] != 0,
-        }
+        c
     }
 }

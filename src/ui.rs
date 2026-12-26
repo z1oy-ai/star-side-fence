@@ -1,101 +1,278 @@
-//! Окно настроек: разметка и фигуры. Текст рисуется поверх средствами Windows.
-use crate::config::{Config, ANIMS, THEMES};
-use crate::draw::{circle, fill, rrect, solid};
+//! Окно настроек целиком: разметка, фигуры и текст.
+use crate::config::{Config, Slider, ANIMS, THEMES};
+use crate::draw::{circle, fill, rrect, solid, stroke};
+use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use tiny_skia::*;
 
-pub const W: f32 = 460.0;
-pub const H: f32 = 440.0;
+/// Базовый размер окна в логических пикселях.
+pub const W: f32 = 720.0;
+pub const H: f32 = 586.0;
+pub const TITLE_H: f32 = 44.0;
+const SIDE: f32 = 176.0;
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Click { Theme(usize), Anim(usize), Speed(usize), Spin, Zoom }
-
-pub struct Item {
-    pub click: Click,
-    pub rect: (f32, f32, f32, f32),
-    pub label: &'static str,
-    pub on: bool,
+pub struct Fonts {
+    pub regular: FontVec,
+    pub bold: FontVec,
 }
 
-pub struct Label {
-    pub text: &'static str,
-    pub x: f32,
-    pub y: f32,
-    pub bold: bool,
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hit {
+    Close,
+    Minimize,
+    Maximize,
+    Theme(usize),
+    Anim(usize),
+    Spin,
+    Slider(Slider),
+    Reset,
 }
 
-pub fn labels() -> [Label; 4] {
-    [
-        Label { text: "Оформление", x: 24.0, y: 16.0, bold: true },
-        Label { text: "Тема", x: 24.0, y: 68.0, bold: false },
-        Label { text: "Анимация открытия", x: 24.0, y: 148.0, bold: false },
-        Label { text: "Скорость анимации", x: 24.0, y: 228.0, bold: false },
-    ]
+type R = (f32, f32, f32, f32);
+
+fn content_x(w: f32) -> (f32, f32) {
+    let width = (w - SIDE - 48.0).min(620.0);
+    (SIDE + (w - SIDE - width) / 2.0, width)
 }
 
-pub fn items(c: &Config) -> Vec<Item> {
-    let mut v = Vec::new();
-    let mut row = |y: f32, names: &[&'static str], selected: usize, make: fn(usize) -> Click| {
-        let gap = 8.0;
-        let w = (W - 48.0 - gap * (names.len() - 1) as f32) / names.len() as f32;
-        for (i, &label) in names.iter().enumerate() {
-            let x = 24.0 + i as f32 * (w + gap);
-            v.push(Item { click: make(i), rect: (x, y, w, 38.0), label, on: i == selected });
-        }
+/// Дорожка ползунка (логические координаты).
+fn track(w: f32, s: Slider) -> (f32, f32, f32) {
+    let (x, cw) = content_x(w);
+    let y = match s {
+        Slider::Speed => 230.0,
+        Slider::Size => 312.0,
+        Slider::Spacing => 354.0,
+        Slider::Opacity => 396.0,
+        Slider::Zoom => 438.0,
     };
-    let t = THEMES.iter().position(|x| *x == c.theme).unwrap_or(2);
-    let a = ANIMS.iter().position(|x| *x == c.anim).unwrap_or(0);
-    row(94.0, &["Тёмная", "Светлая", "Как в системе"], t, Click::Theme);
-    row(174.0, &["Плавная", "Пружина", "Каскад", "Нет"], a, Click::Anim);
-    row(254.0, &["Медленно", "Обычно", "Быстро"], c.speed, Click::Speed);
-    v.push(Item { click: Click::Spin, rect: (24.0, 320.0, W - 48.0, 40.0), label: "Звезда крутится при открытии", on: c.spin });
-    v.push(Item { click: Click::Zoom, rect: (24.0, 368.0, W - 48.0, 40.0), label: "Значки увеличиваются при наведении", on: c.zoom });
+    (x + 190.0, y, cw - 190.0 - 88.0)
+}
+
+/// Значение ползунка для курсора в точке `px`.
+pub fn value_at(w: f32, s: Slider, px: f32) -> f32 {
+    let (x, _, len) = track(w, s);
+    let (min, max, _) = s.range();
+    s.snap(min + ((px - x) / len).clamp(0.0, 1.0) * (max - min))
+}
+
+fn segments(w: f32, y: f32, n: usize) -> impl Iterator<Item = R> {
+    let (x, cw) = content_x(w);
+    let each = (cw - 24.0) / n as f32;
+    (0..n).map(move |i| (x + 12.0 + i as f32 * each, y, each, 30.0))
+}
+
+/// Все активные области окна шириной `w`.
+fn areas(w: f32) -> Vec<(Hit, R)> {
+    let mut v = vec![
+        (Hit::Close, (12.0, 12.0, 20.0, 20.0)),
+        (Hit::Minimize, (32.0, 12.0, 20.0, 20.0)),
+        (Hit::Maximize, (52.0, 12.0, 20.0, 20.0)),
+        (Hit::Reset, (14.0, 100.0, SIDE - 28.0, 32.0)),
+    ];
+    v.extend(segments(w, 86.0, 3).enumerate().map(|(i, r)| (Hit::Theme(i), r)));
+    v.extend(segments(w, 168.0, 4).enumerate().map(|(i, r)| (Hit::Anim(i), r)));
+    for s in crate::config::SLIDERS {
+        let (x, y, len) = track(w, s);
+        v.push((Hit::Slider(s), (x - 10.0, y - 14.0, len + 20.0, 28.0)));
+    }
+    let (x, cw) = content_x(w);
+    v.push((Hit::Spin, (x, 488.0, cw, 46.0)));
     v
 }
 
-pub fn apply(c: &mut Config, click: Click) {
-    match click {
-        Click::Theme(i) => c.theme = THEMES[i],
-        Click::Anim(i) => c.anim = ANIMS[i],
-        Click::Speed(i) => c.speed = i,
-        Click::Spin => c.spin = !c.spin,
-        Click::Zoom => c.zoom = !c.zoom,
+pub fn hit(w: f32, px: f32, py: f32) -> Option<Hit> {
+    areas(w)
+        .into_iter()
+        .find(|(_, (x, y, rw, rh))| px >= *x && px < x + rw && py >= *y && py < y + rh)
+        .map(|a| a.0)
+}
+
+/// Нажатие на выбор или переключатель (ползунки и кнопки окна — отдельно).
+pub fn apply(c: &mut Config, hit: Hit) {
+    match hit {
+        Hit::Theme(i) => c.theme = THEMES[i],
+        Hit::Anim(i) => c.anim = ANIMS[i],
+        Hit::Spin => c.spin = !c.spin,
+        Hit::Reset => *c = Config::default(),
+        _ => {}
     }
 }
 
-pub fn is_toggle(c: Click) -> bool {
-    matches!(c, Click::Spin | Click::Zoom)
+#[derive(Clone, Copy)]
+enum Align { Left, Center, Right }
+
+struct Canvas<'a> {
+    pm: Pixmap,
+    s: f32,
+    fonts: &'a Fonts,
 }
 
-pub fn render(s: f32, dark: bool, c: &Config, hover: Option<Click>) -> Pixmap {
-    let mut pm = Pixmap::new((W * s).round() as u32, (H * s).round() as u32).unwrap();
-    let ts = Transform::from_scale(s, s);
-    let (bg, card, over, line) = if dark {
-        ([28, 27, 33], [44, 42, 52], [58, 55, 68], [66, 63, 78])
-    } else {
-        ([244, 243, 249], [255, 255, 255], [234, 232, 246], [218, 215, 232])
-    };
-    let rgb = |c: [u8; 3]| solid(c[0], c[1], c[2], 255);
-    pm.fill(Color::from_rgba8(bg[0], bg[1], bg[2], 255));
-    let accent = solid(104, 100, 224, 255);
-    // разделитель и подчёркивание активной вкладки
-    fill(&mut pm, &rrect(0.0, 48.0, W, 1.0, 0.0), &rgb(line), ts);
-    fill(&mut pm, &rrect(24.0, 45.0, 96.0, 3.0, 1.5), &accent, ts);
+impl Canvas<'_> {
+    fn rect(&mut self, r: R, radius: f32, c: [u8; 3]) {
+        let ts = Transform::from_scale(self.s, self.s);
+        fill(&mut self.pm, &rrect(r.0, r.1, r.2, r.3, radius), &solid(c[0], c[1], c[2], 255), ts);
+    }
 
-    for it in items(c) {
-        let (x, y, w, h) = it.rect;
-        let hot = hover == Some(it.click);
-        let shape = rrect(x, y, w, h, 10.0);
-        if is_toggle(it.click) {
-            fill(&mut pm, &shape, &rgb(if hot { over } else { card }), ts);
-            let (sx, sy) = (x + w - 52.0, y + 10.0);
-            let track = rrect(sx, sy, 40.0, 20.0, 10.0);
-            fill(&mut pm, &track, &if it.on { accent.clone() } else { rgb(line) }, ts);
-            let knob = circle(sx + if it.on { 30.0 } else { 10.0 }, sy + 10.0, 7.0);
-            fill(&mut pm, &knob, &solid(255, 255, 255, 255), ts);
-        } else {
-            let paint = if it.on { accent.clone() } else { rgb(if hot { over } else { card }) };
-            fill(&mut pm, &shape, &paint, ts);
+    fn dot(&mut self, x: f32, y: f32, r: f32, c: [u8; 4]) {
+        let ts = Transform::from_scale(self.s, self.s);
+        fill(&mut self.pm, &circle(x, y, r), &solid(c[0], c[1], c[2], c[3]), ts);
+    }
+
+    /// Текст, отцентрованный по вертикали вокруг `cy`.
+    fn text(&mut self, t: &str, x: f32, cy: f32, size: f32, bold: bool, c: [u8; 3], align: Align) {
+        let font = if bold { &self.fonts.bold } else { &self.fonts.regular };
+        let em = font.units_per_em().unwrap_or(2048.0);
+        let scale = PxScale::from(size * self.s * font.height_unscaled() / em);
+        let sf = font.as_scaled(scale);
+        let width: f32 = t.chars().map(|ch| sf.h_advance(font.glyph_id(ch))).sum();
+        let mut pen = x * self.s
+            - match align {
+                Align::Left => 0.0,
+                Align::Center => width / 2.0,
+                Align::Right => width,
+            };
+        let base = (cy * self.s + size * self.s * 0.36).round();
+        let (pw, ph) = (self.pm.width() as i32, self.pm.height() as i32);
+        let data = self.pm.data_mut();
+        for ch in t.chars() {
+            let id = font.glyph_id(ch);
+            let glyph = id.with_scale_and_position(scale, ab_glyph::point(pen, base));
+            pen += sf.h_advance(id);
+            let Some(outline) = font.outline_glyph(glyph) else { continue };
+            let b = outline.px_bounds();
+            outline.draw(|gx, gy, cov| {
+                let (px, py) = (b.min.x as i32 + gx as i32, b.min.y as i32 + gy as i32);
+                if px < 0 || py < 0 || px >= pw || py >= ph {
+                    return;
+                }
+                let a = cov.clamp(0.0, 1.0);
+                let i = ((py * pw + px) * 4) as usize;
+                for k in 0..3 {
+                    data[i + k] = (c[k] as f32 * a + data[i + k] as f32 * (1.0 - a)) as u8;
+                }
+            });
         }
     }
-    pm
+}
+
+/// `w`, `h` — размер окна в логических пикселях, `s` — масштаб.
+pub fn render(w: f32, h: f32, s: f32, dark: bool, c: &Config, hover: Option<Hit>, fonts: &Fonts) -> Pixmap {
+    let pm = Pixmap::new((w * s).round().max(1.0) as u32, (h * s).round().max(1.0) as u32).unwrap();
+    let mut cv = Canvas { pm, s, fonts };
+
+    let (bg, side, card, seg, over, line, main, dim): ([u8; 3], [u8; 3], [u8; 3], [u8; 3], [u8; 3], [u8; 3], [u8; 3], [u8; 3]) = if dark {
+        ([30, 29, 35], [39, 37, 46], [42, 41, 49], [30, 29, 35], [58, 55, 68], [64, 61, 76], [240, 238, 242], [150, 146, 164])
+    } else {
+        ([242, 241, 247], [232, 230, 241], [255, 255, 255], [238, 237, 244], [228, 226, 240], [216, 213, 230], [32, 30, 40], [120, 116, 136])
+    };
+    let accent = [108, 99, 232];
+
+    cv.pm.fill(Color::from_rgba8(bg[0], bg[1], bg[2], 255));
+    cv.rect((0.0, 0.0, SIDE, h), 0.0, side);
+
+    // «светофор»
+    let lights = [
+        (22.0, Hit::Close, [255, 95, 87]),
+        (42.0, Hit::Minimize, [40, 200, 64]),
+        (62.0, Hit::Maximize, [254, 188, 46]),
+    ];
+    let group_hover = matches!(hover, Some(Hit::Close | Hit::Minimize | Hit::Maximize));
+    for (x, kind, col) in lights {
+        cv.dot(x, 22.0, 6.5, [col[0], col[1], col[2], 255]);
+        if group_hover {
+            let ts = Transform::from_scale(s, s);
+            let ink = solid(0, 0, 0, 140);
+            let mut p = PathBuilder::new();
+            match kind {
+                Hit::Close => {
+                    p.move_to(x - 2.6, 19.4);
+                    p.line_to(x + 2.6, 24.6);
+                    p.move_to(x + 2.6, 19.4);
+                    p.line_to(x - 2.6, 24.6);
+                }
+                Hit::Minimize => {
+                    p.move_to(x - 3.4, 22.0);
+                    p.line_to(x + 3.4, 22.0);
+                }
+                _ => {
+                    p.move_to(x - 3.2, 22.0);
+                    p.line_to(x + 3.2, 22.0);
+                    p.move_to(x, 18.8);
+                    p.line_to(x, 25.2);
+                }
+            }
+            stroke(&mut cv.pm, &p.finish().unwrap(), &ink, 1.3, ts);
+        }
+    }
+    cv.text("Настройки", SIDE + (w - SIDE) / 2.0, 22.0, 13.5, true, main, Align::Center);
+
+    // вкладки слева
+    cv.rect((14.0, 56.0, SIDE - 28.0, 32.0), 8.0, accent);
+    cv.text("Оформление", 28.0, 72.0, 13.5, true, [255, 255, 255], Align::Left);
+    if hover == Some(Hit::Reset) {
+        cv.rect((14.0, 100.0, SIDE - 28.0, 32.0), 8.0, over);
+    }
+    cv.text("Сбросить всё", 28.0, 116.0, 13.0, false, dim, Align::Left);
+
+    let (x, cw) = content_x(w);
+    for (title, y) in [("ТЕМА", 62.0), ("АНИМАЦИЯ", 144.0), ("ПАНЕЛЬ", 274.0)] {
+        cv.text(title, x + 4.0, y, 11.0, true, dim, Align::Left);
+    }
+    for r in [(x, 76.0, cw, 50.0), (x, 158.0, cw, 96.0), (x, 288.0, cw, 176.0), (x, 488.0, cw, 46.0)] {
+        cv.rect(r, 14.0, card);
+    }
+
+    // переключатели из нескольких вариантов
+    let theme = THEMES.iter().position(|t| *t == c.theme).unwrap_or(2);
+    let anim = ANIMS.iter().position(|a| *a == c.anim).unwrap_or(0);
+    let groups: [(f32, &[&str], usize, fn(usize) -> Hit); 2] = [
+        (86.0, &["Тёмная", "Светлая", "Как в системе"], theme, Hit::Theme),
+        (168.0, &["Плавная", "Пружина", "Каскад", "Нет"], anim, Hit::Anim),
+    ];
+    for (y, names, selected, make) in groups {
+        cv.rect((x + 10.0, y - 2.0, cw - 20.0, 34.0), 10.0, seg);
+        for (i, r) in segments(w, y, names.len()).enumerate() {
+            let on = i == selected;
+            if on || hover == Some(make(i)) {
+                cv.rect((r.0, r.1, r.2, r.3), 8.0, if on { accent } else { over });
+            }
+            let col = if on { [255, 255, 255] } else { main };
+            cv.text(names[i], r.0 + r.2 / 2.0, y + 15.0, 13.0, on, col, Align::Center);
+        }
+    }
+
+    // ползунки
+    for sl in crate::config::SLIDERS {
+        let (tx, ty, len) = track(w, sl);
+        let (min, max, _) = sl.range();
+        let v = c.get(sl);
+        let (name, value) = match sl {
+            Slider::Speed => ("Скорость", format!("{v:.1}x")),
+            Slider::Size => ("Размер", format!("{v:.0}%")),
+            Slider::Spacing => ("Расстояние кнопок", format!("{v:.0}")),
+            Slider::Opacity => ("Непрозрачность", format!("{v:.0}%")),
+            Slider::Zoom => ("Увеличение значков", format!("{v:.0}%")),
+        };
+        let q = (v - min) / (max - min);
+        cv.text(name, x + 16.0, ty, 13.5, false, main, Align::Left);
+        cv.text(&value, x + cw - 16.0, ty, 13.0, true, dim, Align::Right);
+        cv.rect((tx, ty - 3.0, len, 6.0), 3.0, line);
+        cv.rect((tx, ty - 3.0, (len * q).max(6.0), 6.0), 3.0, accent);
+        let grow = if hover == Some(Hit::Slider(sl)) { 1.5 } else { 0.0 };
+        let kx = tx + len * q;
+        cv.dot(kx, ty + 1.0, 10.5 + grow, [0, 0, 0, 45]);
+        cv.dot(kx, ty, 9.5 + grow, [255, 255, 255, 255]);
+        cv.dot(kx, ty, 3.5, [accent[0], accent[1], accent[2], 255]);
+    }
+
+    // тумблер
+    if hover == Some(Hit::Spin) {
+        cv.rect((x, 488.0, cw, 46.0), 14.0, over);
+    }
+    cv.text("Звезда крутится при открытии", x + 16.0, 511.0, 13.5, false, main, Align::Left);
+    let sx = x + cw - 58.0;
+    cv.rect((sx, 500.0, 42.0, 22.0), 11.0, if c.spin { accent } else { line });
+    cv.dot(sx + if c.spin { 31.0 } else { 11.0 }, 511.0, 8.5, [255, 255, 255, 255]);
+
+    cv.text("Изменения применяются сразу", x + cw / 2.0, 560.0, 12.0, false, dim, Align::Center);
+    cv.pm
 }
