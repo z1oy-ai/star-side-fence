@@ -1,5 +1,6 @@
 //! Окно настроек целиком: разметка, фигуры и текст.
 use crate::config::{Config, Slider, ANIMS, THEMES};
+use crate::items::{Item, Kind, MAX_CUSTOM};
 use crate::draw::{circle, fill, rrect, solid, stroke};
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use tiny_skia::*;
@@ -25,6 +26,12 @@ pub enum Hit {
     Spin,
     Slider(Slider),
     Reset,
+    Tab(usize),
+    Mode(usize),
+    AddFolder,
+    AddFile,
+    ChangeIcon(usize),
+    Remove(usize),
 }
 
 type R = (f32, f32, f32, f32);
@@ -60,27 +67,46 @@ fn segments(w: f32, y: f32, n: usize) -> impl Iterator<Item = R> {
     (0..n).map(move |i| (x + 12.0 + i as f32 * each, y, each, 30.0))
 }
 
-/// Все активные области окна шириной `w`.
-fn areas(w: f32) -> Vec<(Hit, R)> {
+fn row_y(i: usize) -> f32 {
+    176.0 + i as f32 * 40.0
+}
+
+/// Все активные области окна шириной `w` на вкладке `tab`.
+fn areas(w: f32, tab: usize, n: usize) -> Vec<(Hit, R)> {
     let mut v = vec![
         (Hit::Close, (12.0, 12.0, 20.0, 20.0)),
         (Hit::Minimize, (32.0, 12.0, 20.0, 20.0)),
         (Hit::Maximize, (52.0, 12.0, 20.0, 20.0)),
-        (Hit::Reset, (14.0, 100.0, SIDE - 28.0, 32.0)),
+        (Hit::Tab(0), (14.0, 56.0, SIDE - 28.0, 32.0)),
+        (Hit::Tab(1), (14.0, 94.0, SIDE - 28.0, 32.0)),
+        (Hit::Reset, (14.0, H - 52.0, SIDE - 28.0, 32.0)),
     ];
+    let (x, cw) = content_x(w);
+    if tab == 1 {
+        v.extend(segments(w, 86.0, 2).enumerate().map(|(i, r)| (Hit::Mode(i), r)));
+        for i in 0..n {
+            v.push((Hit::ChangeIcon(i), (x + cw - 120.0, row_y(i) + 5.0, 72.0, 28.0)));
+            v.push((Hit::Remove(i), (x + cw - 42.0, row_y(i) + 5.0, 30.0, 28.0)));
+        }
+        if n < MAX_CUSTOM {
+            let half = (cw - 10.0) / 2.0;
+            v.push((Hit::AddFolder, (x, 514.0, half, 36.0)));
+            v.push((Hit::AddFile, (x + half + 10.0, 514.0, half, 36.0)));
+        }
+        return v;
+    }
     v.extend(segments(w, 86.0, 3).enumerate().map(|(i, r)| (Hit::Theme(i), r)));
     v.extend(segments(w, 168.0, 4).enumerate().map(|(i, r)| (Hit::Anim(i), r)));
     for s in crate::config::SLIDERS {
         let (x, y, len) = track(w, s);
         v.push((Hit::Slider(s), (x - 10.0, y - 14.0, len + 20.0, 28.0)));
     }
-    let (x, cw) = content_x(w);
     v.push((Hit::Spin, (x, 488.0, cw, 46.0)));
     v
 }
 
-pub fn hit(w: f32, px: f32, py: f32) -> Option<Hit> {
-    areas(w)
+pub fn hit(w: f32, tab: usize, n: usize, px: f32, py: f32) -> Option<Hit> {
+    areas(w, tab, n)
         .into_iter()
         .find(|(_, (x, y, rw, rh))| px >= *x && px < x + rw && py >= *y && py < y + rh)
         .map(|a| a.0)
@@ -92,33 +118,50 @@ pub fn apply(c: &mut Config, hit: Hit) {
         Hit::Theme(i) => c.theme = THEMES[i],
         Hit::Anim(i) => c.anim = ANIMS[i],
         Hit::Spin => c.spin = !c.spin,
+        Hit::Mode(i) => c.in_app = i == 1,
         Hit::Reset => *c = Config::default(),
         _ => {}
     }
 }
 
 #[derive(Clone, Copy)]
-enum Align { Left, Center, Right }
+pub enum Align { Left, Center, Right }
 
-struct Canvas<'a> {
-    pm: Pixmap,
-    s: f32,
-    fonts: &'a Fonts,
+pub struct Canvas<'a> {
+    pub pm: Pixmap,
+    pub s: f32,
+    pub fonts: &'a Fonts,
 }
 
 impl Canvas<'_> {
-    fn rect(&mut self, r: R, radius: f32, c: [u8; 3]) {
+    pub fn rect(&mut self, r: R, radius: f32, c: [u8; 3]) {
         let ts = Transform::from_scale(self.s, self.s);
         fill(&mut self.pm, &rrect(r.0, r.1, r.2, r.3, radius), &solid(c[0], c[1], c[2], 255), ts);
     }
 
-    fn dot(&mut self, x: f32, y: f32, r: f32, c: [u8; 4]) {
+    pub fn dot(&mut self, x: f32, y: f32, r: f32, c: [u8; 4]) {
         let ts = Transform::from_scale(self.s, self.s);
         fill(&mut self.pm, &circle(x, y, r), &solid(c[0], c[1], c[2], c[3]), ts);
     }
 
+    /// Обрезает строку с «…», чтобы она уместилась в `max` пикселей макета.
+    pub fn fit(&self, t: &str, size: f32, bold: bool, max: f32) -> String {
+        let font = if bold { &self.fonts.bold } else { &self.fonts.regular };
+        let em = font.units_per_em().unwrap_or(2048.0);
+        let sf = font.as_scaled(PxScale::from(size * font.height_unscaled() / em));
+        let width = |s: &str| s.chars().map(|c| sf.h_advance(font.glyph_id(c))).sum::<f32>();
+        if width(t) <= max {
+            return t.to_string();
+        }
+        let mut out: String = t.to_string();
+        while !out.is_empty() && width(&out) + width("…") > max {
+            out.pop();
+        }
+        out + "…"
+    }
+
     /// Текст, отцентрованный по вертикали вокруг `cy`.
-    fn text(&mut self, t: &str, x: f32, cy: f32, size: f32, bold: bool, c: [u8; 3], align: Align) {
+    pub fn text(&mut self, t: &str, x: f32, cy: f32, size: f32, bold: bool, c: [u8; 3], align: Align) {
         let font = if bold { &self.fonts.bold } else { &self.fonts.regular };
         let em = font.units_per_em().unwrap_or(2048.0);
         let scale = PxScale::from(size * self.s * font.height_unscaled() / em);
@@ -155,16 +198,34 @@ impl Canvas<'_> {
 }
 
 /// `w`, `h` — размер окна в логических пикселях, `s` — масштаб.
-pub fn render(w: f32, h: f32, s: f32, dark: bool, c: &Config, hover: Option<Hit>, fonts: &Fonts) -> Pixmap {
+pub struct Palette {
+    pub bg: [u8; 3],
+    pub side: [u8; 3],
+    pub card: [u8; 3],
+    pub seg: [u8; 3],
+    pub over: [u8; 3],
+    pub line: [u8; 3],
+    pub main: [u8; 3],
+    pub dim: [u8; 3],
+}
+
+pub const ACCENT: [u8; 3] = [108, 99, 232];
+
+pub fn palette(dark: bool) -> Palette {
+    if dark {
+        Palette { bg: [30, 29, 35], side: [39, 37, 46], card: [42, 41, 49], seg: [30, 29, 35], over: [58, 55, 68], line: [64, 61, 76], main: [240, 238, 242], dim: [150, 146, 164] }
+    } else {
+        Palette { bg: [242, 241, 247], side: [232, 230, 241], card: [255, 255, 255], seg: [238, 237, 244], over: [228, 226, 240], line: [216, 213, 230], main: [32, 30, 40], dim: [120, 116, 136] }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render(w: f32, h: f32, s: f32, dark: bool, c: &Config, tab: usize, items: &[Item], hover: Option<Hit>, fonts: &Fonts) -> Pixmap {
     let pm = Pixmap::new((w * s).round().max(1.0) as u32, (h * s).round().max(1.0) as u32).unwrap();
     let mut cv = Canvas { pm, s, fonts };
 
-    let (bg, side, card, seg, over, line, main, dim): ([u8; 3], [u8; 3], [u8; 3], [u8; 3], [u8; 3], [u8; 3], [u8; 3], [u8; 3]) = if dark {
-        ([30, 29, 35], [39, 37, 46], [42, 41, 49], [30, 29, 35], [58, 55, 68], [64, 61, 76], [240, 238, 242], [150, 146, 164])
-    } else {
-        ([242, 241, 247], [232, 230, 241], [255, 255, 255], [238, 237, 244], [228, 226, 240], [216, 213, 230], [32, 30, 40], [120, 116, 136])
-    };
-    let accent = [108, 99, 232];
+    let Palette { bg, side, card, seg, over, line, main, dim } = palette(dark);
+    let accent = ACCENT;
 
     cv.pm.fill(Color::from_rgba8(bg[0], bg[1], bg[2], 255));
     cv.rect((0.0, 0.0, SIDE, h), 0.0, side);
@@ -206,14 +267,23 @@ pub fn render(w: f32, h: f32, s: f32, dark: bool, c: &Config, hover: Option<Hit>
     cv.text("Настройки", SIDE + (w - SIDE) / 2.0, 22.0, 13.5, true, main, Align::Center);
 
     // вкладки слева
-    cv.rect((14.0, 56.0, SIDE - 28.0, 32.0), 8.0, accent);
-    cv.text("Оформление", 28.0, 72.0, 13.5, true, [255, 255, 255], Align::Left);
-    if hover == Some(Hit::Reset) {
-        cv.rect((14.0, 100.0, SIDE - 28.0, 32.0), 8.0, over);
+    for (i, (name, y)) in [("Оформление", 56.0), ("Кнопки", 94.0)].into_iter().enumerate() {
+        let on = i == tab;
+        if on || hover == Some(Hit::Tab(i)) {
+            cv.rect((14.0, y, SIDE - 28.0, 32.0), 8.0, if on { accent } else { over });
+        }
+        cv.text(name, 28.0, y + 16.0, 13.5, on, if on { [255, 255, 255] } else { main }, Align::Left);
     }
-    cv.text("Сбросить всё", 28.0, 116.0, 13.0, false, dim, Align::Left);
+    if hover == Some(Hit::Reset) {
+        cv.rect((14.0, H - 52.0, SIDE - 28.0, 32.0), 8.0, over);
+    }
+    cv.text("Сбросить оформление", 24.0, H - 36.0, 12.0, false, dim, Align::Left);
 
     let (x, cw) = content_x(w);
+    if tab == 1 {
+        buttons_tab(&mut cv, w, &palette(dark), c, items, hover);
+        return cv.pm;
+    }
     for (title, y) in [("ТЕМА", 62.0), ("АНИМАЦИЯ", 144.0), ("ПАНЕЛЬ", 274.0)] {
         cv.text(title, x + 4.0, y, 11.0, true, dim, Align::Left);
     }
@@ -275,4 +345,51 @@ pub fn render(w: f32, h: f32, s: f32, dark: bool, c: &Config, hover: Option<Hit>
 
     cv.text("Изменения применяются сразу", x + cw / 2.0, 560.0, 12.0, false, dim, Align::Center);
     cv.pm
+}
+
+fn buttons_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, items: &[Item], hover: Option<Hit>) {
+    let (x, cw) = content_x(w);
+    let white = [255, 255, 255];
+    cv.text("КАК ОТКРЫВАТЬ ПАПКИ", x + 4.0, 62.0, 11.0, true, p.dim, Align::Left);
+    cv.rect((x, 76.0, cw, 50.0), 14.0, p.card);
+    cv.rect((x + 10.0, 84.0, cw - 20.0, 34.0), 10.0, p.seg);
+    for (i, r) in segments(w, 86.0, 2).enumerate() {
+        let on = (i == 1) == c.in_app;
+        if on || hover == Some(Hit::Mode(i)) {
+            cv.rect(r, 8.0, if on { ACCENT } else { p.over });
+        }
+        let name = ["В проводнике", "В приложении"][i];
+        cv.text(name, r.0 + r.2 / 2.0, 101.0, 13.0, on, if on { white } else { p.main }, Align::Center);
+    }
+
+    cv.text("СВОИ КНОПКИ", x + 4.0, 148.0, 11.0, true, p.dim, Align::Left);
+    let count = items.len();
+    cv.text(&format!("{count} из {MAX_CUSTOM}"), x + cw - 4.0, 148.0, 11.0, false, p.dim, Align::Right);
+    cv.rect((x, 164.0, cw, 336.0), 14.0, p.card);
+    if items.is_empty() {
+        cv.text("Пока пусто. Добавьте папку или программу,", x + cw / 2.0, 318.0, 13.0, false, p.dim, Align::Center);
+        cv.text("или перетащите файл прямо на панель.", x + cw / 2.0, 340.0, 13.0, false, p.dim, Align::Center);
+    }
+    for (i, item) in items.iter().enumerate() {
+        let y = row_y(i);
+        let kind = if item.kind == Kind::Folder { "папка" } else { "файл" };
+        let name = cv.fit(item.name(), 13.5, false, cw - 210.0);
+        cv.text(&name, x + 16.0, y + 12.0, 13.5, false, p.main, Align::Left);
+        let path = cv.fit(&format!("{kind} · {}", item.path), 11.0, false, cw - 150.0);
+        cv.text(&path, x + 16.0, y + 29.0, 11.0, false, p.dim, Align::Left);
+        let icon = hover == Some(Hit::ChangeIcon(i));
+        cv.rect((x + cw - 120.0, y + 5.0, 72.0, 28.0), 8.0, if icon { p.over } else { p.seg });
+        cv.text("Значок", x + cw - 84.0, y + 19.0, 12.0, false, p.main, Align::Center);
+        let del = hover == Some(Hit::Remove(i));
+        cv.rect((x + cw - 42.0, y + 5.0, 30.0, 28.0), 8.0, if del { [232, 80, 80] } else { p.seg });
+        cv.text("×", x + cw - 27.0, y + 18.0, 16.0, false, if del { white } else { p.main }, Align::Center);
+    }
+    if items.len() < MAX_CUSTOM {
+        let half = (cw - 10.0) / 2.0;
+        for (hit, bx, label) in [(Hit::AddFolder, x, "+ Папка"), (Hit::AddFile, x + half + 10.0, "+ Программа или файл")] {
+            cv.rect((bx, 514.0, half, 36.0), 10.0, if hover == Some(hit) { [130, 122, 245] } else { ACCENT });
+            cv.text(label, bx + half / 2.0, 532.0, 13.0, true, white, Align::Center);
+        }
+    }
+    cv.text("Значок можно взять из PNG, ICO или EXE", x + cw / 2.0, 568.0, 12.0, false, p.dim, Align::Center);
 }

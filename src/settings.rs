@@ -1,5 +1,7 @@
 //! Окно настроек: без системной рамки, всё рисуется в `ui`.
 use crate::config::Slider;
+use crate::items::{Item, Kind};
+use crate::shell;
 use crate::ui::{self, Hit};
 use crate::win::{self, wide};
 use std::cell::{Cell, OnceCell};
@@ -15,6 +17,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 thread_local! {
     static WINDOW: Cell<isize> = const { Cell::new(0) };
+    static TAB: Cell<usize> = const { Cell::new(0) };
     static HOVER: Cell<Option<Hit>> = const { Cell::new(None) };
     static DRAG: Cell<Option<Slider>> = const { Cell::new(None) };
     static PRESSED: Cell<Option<Hit>> = const { Cell::new(None) };
@@ -38,6 +41,15 @@ fn load_fonts() -> Option<ui::Fonts> {
         regular: load(&["segoeui.ttf", "arial.ttf"])?,
         bold: load(&["seguisb.ttf", "segoeuib.ttf", "arialbd.ttf"])?,
     })
+}
+
+/// Шрифты общие для настроек и окошка папки.
+pub fn with_fonts(f: impl FnOnce(&ui::Fonts)) {
+    FONTS.with(|c| {
+        if let Some(fonts) = c.get_or_init(load_fonts) {
+            f(fonts)
+        }
+    });
 }
 
 /// Масштаб и логический размер окна. Если окно меньше макета — сжимаем.
@@ -113,9 +125,9 @@ unsafe fn paint(hwnd: HWND) {
     let dc = BeginPaint(hwnd, &mut ps);
     let (s, w, h) = metrics(hwnd);
     let cfg = win::config();
-    FONTS.with(|f| {
-        let Some(fonts) = f.get_or_init(load_fonts) else { return };
-        let pm = ui::render(w, h, s, win::is_dark(&cfg), &cfg, HOVER.get(), fonts);
+    let items = win::items();
+    with_fonts(|fonts| {
+        let pm = ui::render(w, h, s, win::is_dark(&cfg), &cfg, TAB.get(), &items, HOVER.get(), fonts);
         if let Some((mem, bmp, old)) = win::bitmap(&pm) {
             BitBlt(dc, 0, 0, pm.width() as i32, pm.height() as i32, mem, 0, 0, SRCCOPY);
             SelectObject(mem, old);
@@ -131,7 +143,7 @@ unsafe fn under(hwnd: HWND, lp: LPARAM) -> (f32, f32, Option<Hit>) {
     let (s, w, _) = metrics(hwnd);
     let px = (lp & 0xffff) as i16 as f32 / s;
     let py = ((lp >> 16) & 0xffff) as i16 as f32 / s;
-    (px, w, ui::hit(w, px, py))
+    (px, w, ui::hit(w, TAB.get(), win::items().len(), px, py))
 }
 
 unsafe fn slide(hwnd: HWND, slider: Slider, w: f32, px: f32) {
@@ -156,7 +168,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             ScreenToClient(hwnd, &mut p);
             let (s, w, _) = metrics(hwnd);
             let (x, y) = (p.x as f32 / s, p.y as f32 / s);
-            if y < ui::TITLE_H && ui::hit(w, x, y).is_none() {
+            if y < ui::TITLE_H && ui::hit(w, TAB.get(), win::items().len(), x, y).is_none() {
                 HTCAPTION as LRESULT
             } else {
                 HTCLIENT as LRESULT
@@ -222,6 +234,42 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 Some(Hit::Maximize) => {
                     ShowWindow(hwnd, if IsZoomed(hwnd) != 0 { SW_RESTORE } else { SW_MAXIMIZE });
+                }
+                Some(Hit::Tab(t)) => {
+                    TAB.set(t);
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                Some(Hit::AddFolder) => {
+                    if let Some(path) = shell::pick_folder(hwnd) {
+                        win::add_item(Item { kind: Kind::Folder, path, icon: String::new() });
+                    }
+                }
+                Some(Hit::AddFile) => {
+                    if let Some(path) = shell::pick_file(hwnd, false) {
+                        win::add_item(Item { kind: Kind::File, path, icon: String::new() });
+                    }
+                }
+                Some(Hit::ChangeIcon(i)) => {
+                    if let Some(icon) = shell::pick_file(hwnd, true) {
+                        let mut list = win::items();
+                        if let Some(item) = list.get_mut(i) {
+                            item.icon = icon;
+                            win::set_items(list);
+                        }
+                    }
+                }
+                Some(Hit::Remove(i)) => {
+                    let mut list = win::items();
+                    if i < list.len() {
+                        list.remove(i);
+                        win::set_items(list);
+                    }
+                }
+                Some(Hit::Reset) => {
+                    // сбрасываем внешний вид, способ открытия папок не трогаем
+                    let cfg = crate::config::Config { in_app: win::config().in_app, ..Default::default() };
+                    win::set_config(cfg, true);
+                    InvalidateRect(hwnd, null(), 0);
                 }
                 Some(other) => {
                     let mut cfg = win::config();

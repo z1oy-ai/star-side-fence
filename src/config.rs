@@ -46,6 +46,7 @@ pub struct Config {
     pub theme: Theme,
     pub anim: Anim,
     pub spin: bool,
+    pub in_app: bool, // открывать папки окошком приложения
     pub speed: f32,   // множитель, 1.0 — обычная
     pub size: f32,    // %
     pub spacing: f32, // расстояние между кнопками
@@ -59,6 +60,7 @@ impl Default for Config {
             theme: Theme::System,
             anim: Anim::Smooth,
             spin: true,
+            in_app: false,
             speed: 1.0,
             size: 100.0,
             spacing: 74.0,
@@ -98,7 +100,10 @@ impl Config {
     pub fn to_text(&self) -> String {
         let theme = THEMES.iter().position(|x| *x == self.theme).unwrap_or(2);
         let anim = ANIMS.iter().position(|x| *x == self.anim).unwrap_or(0);
-        let mut out = format!("theme={theme}\nanim={anim}\nspin={}\n", self.spin as u8);
+        let mut out = format!(
+            "theme={theme}\nanim={anim}\nspin={}\nin_app={}\n",
+            self.spin as u8, self.in_app as u8
+        );
         for s in SLIDERS {
             out += &format!("{}={}\n", s.key(), self.get(s));
         }
@@ -116,6 +121,7 @@ impl Config {
                 "theme" => c.theme = *THEMES.get(v as usize).unwrap_or(&c.theme),
                 "anim" => c.anim = *ANIMS.get(v as usize).unwrap_or(&c.anim),
                 "spin" => c.spin = v != 0.0,
+                "in_app" => c.in_app = v != 0.0,
                 _ => {
                     if let Some(s) = SLIDERS.into_iter().find(|s| s.key() == key) {
                         c.set(s, v);

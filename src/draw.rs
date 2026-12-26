@@ -5,7 +5,8 @@ use tiny_skia::*;
 pub const PAD: f32 = 14.0; // поле под тень
 pub const W: f32 = 64.0;
 pub const H_CLOSED: f32 = 64.0;
-pub const COUNT: usize = 5;
+pub const BUILTIN: usize = 5;
+pub const MAX: usize = BUILTIN + crate::items::MAX_CUSTOM;
 pub const BTN_R: f32 = 28.0;
 
 /// `step` — расстояние между центрами кнопок.
@@ -13,8 +14,8 @@ pub fn center(i: usize, step: f32) -> (f32, f32) {
     (PAD + W / 2.0, PAD + H_CLOSED / 2.0 + step * i as f32)
 }
 
-fn h_open(step: f32) -> f32 {
-    H_CLOSED + step * (COUNT - 1) as f32
+pub fn h_open(n: usize, step: f32) -> f32 {
+    H_CLOSED + step * (n - 1) as f32
 }
 
 const EXTRA: f32 = 30.0; // запас снизу под «пружину»
@@ -29,7 +30,7 @@ fn ease_back(x: f32) -> f32 {
 }
 
 /// Высота панели при прогрессе раскрытия t (0..1).
-pub fn height(t: f32, anim: Anim, spin: bool, step: f32) -> f32 {
+pub fn height(t: f32, anim: Anim, spin: bool, n: usize, step: f32) -> f32 {
     // если звезда крутится, панель начинает расти чуть позже
     let t = if spin { ((t - 0.18) / 0.82).clamp(0.0, 1.0) } else { t };
     let e = match anim {
@@ -38,12 +39,12 @@ pub fn height(t: f32, anim: Anim, spin: bool, step: f32) -> f32 {
         Anim::Cascade => ease_out(t / 0.45),
         Anim::Off => t,
     };
-    H_CLOSED + (h_open(step) - H_CLOSED) * e
+    H_CLOSED + (h_open(n, step) - H_CLOSED) * e
 }
 
 /// Какая кнопка под точкой (логические координаты окна).
-pub fn hit(x: f32, y: f32, open: bool, step: f32) -> Option<usize> {
-    let n = if open { COUNT } else { 1 };
+pub fn hit(x: f32, y: f32, open: bool, count: usize, step: f32) -> Option<usize> {
+    let n = if open { count } else { 1 };
     (0..n).find(|&i| {
         let (cx, cy) = center(i, step);
         (x - cx).powi(2) + (y - cy).powi(2) <= BTN_R * BTN_R
@@ -161,6 +162,13 @@ fn icon(i: usize, s: f32) -> Pixmap {
             fill(&mut pm, &p.finish().unwrap(), &white, ts);
             bar(&mut pm, &cut, 8.0, 16.5, 12.0, 2.4, 1.0);
         }
+        5 => {
+            // документ — для программ и файлов без своего значка
+            bar(&mut pm, &white, 6.0, 2.0, 16.0, 24.0, 2.5);
+            for n in 0..3 {
+                bar(&mut pm, &cut, 9.0, 9.0 + n as f32 * 5.0, 10.0, 2.4, 1.0);
+            }
+        }
         _ => {
             // график
             bar(&mut pm, &white, 3.0, 3.0, 22.0, 22.0, 1.5);
@@ -172,11 +180,33 @@ fn icon(i: usize, s: f32) -> Pixmap {
     pm
 }
 
-pub fn size(s: f32, step: f32) -> (u32, u32) {
-    (((W + PAD * 2.0) * s).ceil() as u32, ((h_open(step) + PAD * 2.0 + EXTRA) * s).ceil() as u32)
+pub fn size(s: f32, n: usize, step: f32) -> (u32, u32) {
+    (((W + PAD * 2.0) * s).ceil() as u32, ((h_open(n, step) + PAD * 2.0 + EXTRA) * s).ceil() as u32)
 }
 
-pub struct Frame {
+/// Что нарисовано на кнопке: встроенный значок или картинка пользователя.
+#[derive(Clone, Copy)]
+pub enum Face<'a> {
+    Glyph(usize),
+    Image(&'a Pixmap),
+}
+
+fn scaled(src: &Pixmap, s: f32) -> Pixmap {
+    let side = (28.0 * s).ceil().max(1.0) as u32;
+    let mut pm = Pixmap::new(side, side).unwrap();
+    let k = side as f32 / src.width().max(src.height()) as f32;
+    let tr = Transform::from_row(
+        k, 0.0, 0.0, k,
+        (side as f32 - src.width() as f32 * k) / 2.0,
+        (side as f32 - src.height() as f32 * k) / 2.0,
+    );
+    let pp = PixmapPaint { quality: FilterQuality::Bicubic, ..PixmapPaint::default() };
+    pm.draw_pixmap(0, 0, src.as_ref(), &pp, tr, None);
+    pm
+}
+
+pub struct Frame<'a> {
+    pub faces: &'a [Face<'a>],
     pub t: f32,
     pub anim: Anim,
     pub dark: bool,
@@ -184,15 +214,16 @@ pub struct Frame {
     pub zoom: f32,    // насколько растёт значок под курсором (0.14 = на 14%)
     pub step: f32,    // расстояние между кнопками
     pub opacity: f32, // 0..1
-    pub hover: [f32; COUNT], // 0..1, плавная подсветка каждой кнопки
+    pub hover: [f32; MAX], // 0..1, плавная подсветка каждой кнопки
     pub pressed: Option<usize>,
 }
 
 pub fn render(s: f32, f: &Frame) -> Pixmap {
-    let (pw, ph) = size(s, f.step);
+    let n = f.faces.len().clamp(1, MAX);
+    let (pw, ph) = size(s, n, f.step);
     let mut pm = Pixmap::new(pw, ph).unwrap();
     let ts = Transform::from_scale(s, s);
-    let h = height(f.t, f.anim, f.spin, f.step);
+    let h = height(f.t, f.anim, f.spin, n, f.step);
 
     for n in (1..=10).rev() {
         let g = n as f32;
@@ -221,7 +252,7 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
     let edge = rrect(PAD + 0.75, PAD + 0.75, W - 1.5, h - 1.5, W / 2.0).transform(ts).unwrap();
     stroke(&mut pm, &edge, &vgrad(PAD * s, (PAD + h) * s, rim_stops), 1.5 * s, Transform::identity());
 
-    for i in 0..COUNT {
+    for i in 0..n {
         let (cx, mut cy) = center(i, f.step);
         let mut alpha = 1.0;
         let mut k = 1.0;
@@ -230,7 +261,7 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
             alpha = ((PAD + h - cy - 8.0) / 24.0).clamp(0.0, 1.0);
             match f.anim {
                 Anim::Cascade => {
-                    let start = 0.3 + 0.12 * (i - 1) as f32;
+                    let start = 0.3 + 0.36 * (i - 1) as f32 / (n.max(3) - 2) as f32;
                     let q = ((f.t - start) / 0.34).clamp(0.0, 1.0);
                     alpha *= ease_out(q);
                     k = 0.3 + 0.7 * ease_back(q);
@@ -261,16 +292,19 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
         if is_down {
             k *= 0.88;
         }
-        let mut ic = icon(i, s * k.max(0.05));
+        let (mut ic, glyph) = match f.faces[i] {
+            Face::Glyph(g) => (icon(g, s * k.max(0.05)), true),
+            Face::Image(img) => (scaled(img, s * k.max(0.05)), false),
+        };
         let mut opacity = alpha;
-        if inverted && hv > 0.5 {
+        if glyph && inverted && hv > 0.5 {
             for px in ic.data_mut().chunks_exact_mut(4) {
                 let a = px[3] as u32;
                 px[0] = (30 * a / 255) as u8;
                 px[1] = (24 * a / 255) as u8;
                 px[2] = (34 * a / 255) as u8;
             }
-        } else if f.dark && i > 0 {
+        } else if glyph && f.dark && i > 0 {
             opacity *= 0.65;
         }
         let x = cx * s - ic.width() as f32 / 2.0;

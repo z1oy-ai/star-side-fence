@@ -3,9 +3,15 @@
 
 mod config;
 mod draw;
+mod folder_ui;
+mod items;
 mod ui;
 #[cfg(windows)]
+mod folder;
+#[cfg(windows)]
 mod settings;
+#[cfg(windows)]
+mod shell;
 #[cfg(windows)]
 mod win;
 
@@ -21,14 +27,15 @@ fn main() {
     use tiny_skia::*;
 
     const S: f32 = 1.5;
-    let (pw, ph) = draw::size(S, 74.0);
+    let (pw, ph) = draw::size(S, 5, 74.0);
 
     let frame = |t: f32, dark: bool, anim: Anim, hv: Option<usize>| {
-        let mut hover = [0.0; draw::COUNT];
+        let mut hover = [0.0; draw::MAX];
         if let Some(i) = hv {
             hover[i] = 1.0;
         }
-        draw::render(S, &draw::Frame { t, anim, dark, spin: true, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None })
+        let faces: Vec<draw::Face> = (0..draw::BUILTIN).map(draw::Face::Glyph).collect();
+        draw::render(S, &draw::Frame { faces: &faces, t, anim, dark, spin: true, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None })
     };
     let canvas = |w: u32, h: u32| {
         let mut bg = Pixmap::new(w, h).unwrap();
@@ -85,6 +92,19 @@ fn main() {
     let fonts = ui::Fonts { regular: font("dejavu/DejaVuSans.ttf"), bold: font("dejavu/DejaVuSans-Bold.ttf") };
     let cfg = config::Config::default();
     for (dark, name, hv) in [(true, "settings-dark", Some(ui::Hit::Close)), (false, "settings-light", None)] {
-        ui::render(ui::W, ui::H, 1.25, dark, &cfg, hv, &fonts).save_png(format!("docs/{name}.png")).unwrap();
+        ui::render(ui::W, ui::H, 1.25, dark, &cfg, 0, &[], hv, &fonts).save_png(format!("docs/{name}.png")).unwrap();
     }
+
+    // вкладка «Кнопки» и окошко папки — тоже для README
+    let item = |kind, path: &str| items::Item { kind, path: path.into(), icon: String::new() };
+    let mine = [
+        item(items::Kind::Folder, "C:\\Users\\user\\Pictures\\Скриншоты"),
+        item(items::Kind::Folder, "D:\\Игры"),
+        item(items::Kind::File, "C:\\Program Files\\Steam\\steam.exe"),
+    ];
+    let app = config::Config { in_app: true, ..Default::default() };
+    ui::render(ui::W, ui::H, 1.25, true, &app, 1, &mine, None, &fonts).save_png("docs/settings-buttons.png").unwrap();
+    let entry = |name: &str, dir| folder_ui::Entry { name: name.into(), dir, icon: None };
+    let list = [entry("Моды", true), entry("Скриншоты", true), entry("заметки.txt", false), entry("очень длинное название файла для проверки обрезки.docx", false)];
+    folder_ui::render(1.25, true, &fonts, "Игры", true, &list, 0, folder_ui::Hit::Row(1)).save_png("docs/folder.png").unwrap();
 }
