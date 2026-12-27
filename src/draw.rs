@@ -30,6 +30,31 @@ fn ease_back(x: f32) -> f32 {
     1.0 + 2.4 * x.powi(3) + 1.4 * x.powi(2)
 }
 
+fn ease_bounce(x: f32) -> f32 {
+    let (n, d) = (7.5625, 2.75);
+    let x = x.clamp(0.0, 1.0);
+    if x < 1.0 / d {
+        n * x * x
+    } else if x < 2.0 / d {
+        let x = x - 1.5 / d;
+        n * x * x + 0.75
+    } else if x < 2.5 / d {
+        let x = x - 2.25 / d;
+        n * x * x + 0.9375
+    } else {
+        let x = x - 2.625 / d;
+        n * x * x + 0.984375
+    }
+}
+
+fn ease_elastic(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    if x >= 1.0 {
+        return 1.0;
+    }
+    1.0 - (-7.0 * x).exp() * (x * 14.0).cos()
+}
+
 /// Высота панели при прогрессе раскрытия t (0..1).
 pub fn height(t: f32, anim: Anim, spin: bool, n: usize, step: f32) -> f32 {
     // если звезда крутится, панель начинает расти чуть позже
@@ -39,8 +64,12 @@ pub fn height(t: f32, anim: Anim, spin: bool, n: usize, step: f32) -> f32 {
         Anim::Spring => ease_back(t),
         Anim::Cascade => ease_out(t / 0.45),
         Anim::Off => t,
+        Anim::Bounce => ease_bounce(t),
+        Anim::Elastic => ease_elastic(t),
+        Anim::Side => ease_out(t / 0.5),
     };
-    H_CLOSED + (h_open(n, step) - H_CLOSED) * e
+    // перелёт не должен выходить за окно
+    (H_CLOSED + (h_open(n, step) - H_CLOSED) * e).min(h_open(n, step) + EXTRA - 6.0)
 }
 
 /// Какая кнопка под точкой (логические координаты окна).
@@ -268,7 +297,9 @@ pub struct Frame<'a> {
     pub t: f32,
     pub anim: Anim,
     pub dark: bool,
-    pub spin: bool,
+    pub star_anim: usize,
+    pub star_idle: usize,
+    pub phase: f32, // секунды, для анимации в покое
     pub zoom: f32,    // насколько растёт значок под курсором (0.14 = на 14%)
     pub step: f32,    // расстояние между кнопками
     pub opacity: f32, // 0..1
@@ -281,7 +312,7 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
     let (pw, ph) = size(s, n, f.step);
     let mut pm = Pixmap::new(pw, ph).unwrap();
     let ts = Transform::from_scale(s, s);
-    let h = height(f.t, f.anim, f.spin, n, f.step);
+    let h = height(f.t, f.anim, f.star_anim != 0, n, f.step);
 
     let radius = W / 2.0 * f.round;
     let body = match f.dock {
@@ -358,6 +389,7 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
         let (cx, mut cy) = center(i, f.step);
         let mut alpha = 1.0;
         let mut k = 1.0;
+        let mut shift = 0.0;
         if i > 0 {
             // насколько панель уже доросла до кнопки
             alpha = ((PAD + h - cy - 8.0) / 24.0).clamp(0.0, 1.0);
@@ -369,6 +401,12 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
                     k = 0.3 + 0.7 * ease_back(q);
                 }
                 Anim::Off => {}
+                Anim::Side => {
+                    let start = 0.2 + 0.4 * (i - 1) as f32 / (n.max(3) - 2) as f32;
+                    let q = ((f.t - start) / 0.38).clamp(0.0, 1.0);
+                    alpha *= ease_out(q);
+                    shift = (1.0 - ease_back(q)) * if f.dock == Some(true) { -34.0 } else { 34.0 };
+                }
                 _ => cy -= (1.0 - alpha) * 14.0, // выезжает сверху вниз
             }
         }
@@ -417,14 +455,15 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
         } else if glyph && f.dark && i > 0 {
             opacity *= 0.65;
         }
-        let x = cx * s - ic.width() as f32 / 2.0;
+        let x = (cx + shift) * s - ic.width() as f32 / 2.0;
         let y = cy * s - ic.height() as f32 / 2.0;
         let pp = PixmapPaint { opacity, quality: FilterQuality::Bilinear, ..PixmapPaint::default() };
         let mut tr = Transform::from_translate(x.round(), y.round());
-        if i == 0 && f.spin && f.anim != Anim::Off {
-            let q = (f.t / 0.65).clamp(0.0, 1.0);
-            let angle = 360.0 * q * q * (3.0 - 2.0 * q);
-            tr = tr.post_concat(Transform::from_rotate_at(angle, cx * s, cy * s));
+        let mut pp = pp;
+        if i == 0 {
+            let (m, fade) = star_motion(f, cx * s, cy * s, s);
+            tr = tr.post_concat(m);
+            pp.opacity *= fade;
         }
         pm.draw_pixmap(0, 0, ic.as_ref(), &pp, tr, None);
     }
@@ -435,4 +474,43 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
         }
     }
     pm
+}
+
+/// Движение звезды: преобразование вокруг её центра и прозрачность.
+fn star_motion(f: &Frame, cx: f32, cy: f32, s: f32) -> (Transform, f32) {
+    let around = |sx: f32, sy: f32, deg: f32, dy: f32| {
+        Transform::from_translate(cx, cy + dy * s)
+            .pre_concat(Transform::from_rotate(deg))
+            .pre_scale(sx, sy)
+            .pre_translate(-cx, -cy)
+    };
+    let pi = std::f32::consts::PI;
+    let q = (f.t / 0.65).clamp(0.0, 1.0);
+    let moving = f.anim != Anim::Off && q > 0.0 && q < 1.0;
+    if moving && f.star_anim != 0 {
+        let wave = (q * pi).sin();
+        return (
+            match f.star_anim {
+                1 => around(1.0, 1.0, 360.0 * q * q * (3.0 - 2.0 * q), 0.0),
+                2 => around(1.0 + 0.5 * wave, 1.0 + 0.5 * wave, 0.0, 0.0),
+                3 => around(1.0 - 0.15 * wave, 1.0 + 0.15 * wave, 0.0, -13.0 * wave),
+                4 => around(1.0, 1.0, 40.0 * (q * pi * 4.0).sin() * (1.0 - q), 0.0),
+                _ => around((q * pi * 2.0).cos().abs().max(0.05), 1.0, 0.0, 0.0),
+            },
+            1.0,
+        );
+    }
+    let t = f.phase;
+    match f.star_idle {
+        1 => {
+            let k = 1.0 + 0.09 * (t * 2.2).sin();
+            (around(k, k, 0.0, 0.0), 1.0)
+        }
+        2 => (around(1.0, 1.0, (t * 36.0) % 360.0, 0.0), 1.0),
+        3 => {
+            let w = (t * 3.1).sin() * (t * 1.3).sin();
+            (around(1.0 + 0.06 * w, 1.0 + 0.06 * w, 8.0 * w, 0.0), 0.72 + 0.28 * w.abs())
+        }
+        _ => (Transform::identity(), 1.0),
+    }
 }

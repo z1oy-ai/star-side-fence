@@ -1,5 +1,5 @@
 //! Значок приложения: рисуется кодом и сохраняется в assets/app.ico (`cargo run` не на Windows).
-use crate::draw::{circle, fill, rrect, solid, stroke};
+use crate::draw::{fill, rrect, solid};
 use tiny_skia::*;
 
 fn star(cx: f32, cy: f32, r: f32) -> Path {
@@ -14,7 +14,7 @@ fn star(cx: f32, cy: f32, r: f32) -> Path {
     p.finish().unwrap()
 }
 
-/// Значок `side`×`side`. На мелких размерах — только звезда, чтобы читалась.
+/// Значок `side`×`side`: звезда панели на цветной плитке.
 pub fn draw(side: u32) -> Pixmap {
     let mut pm = Pixmap::new(side, side).unwrap();
     let ts = Transform::from_scale(side as f32 / 256.0, side as f32 / 256.0);
@@ -31,25 +31,8 @@ pub fn draw(side: u32) -> Pixmap {
     )
     .unwrap();
     pm.fill_path(&tile, &paint, FillRule::Winding, ts, None);
-    let white = solid(255, 255, 255, 255);
-    if side <= 32 {
-        fill(&mut pm, &star(128.0, 128.0, 100.0), &white, ts);
-        return pm;
-    }
-    // цветные пятна за стеклом
-    for (x, y, r, c) in [(62.0, 176.0, 34.0, [255, 170, 80]), (196.0, 84.0, 28.0, [70, 214, 190])] {
-        fill(&mut pm, &circle(x, y, r), &solid(c[0], c[1], c[2], 220), ts);
-    }
-    // стеклянная капсула — сама панель
-    let capsule = rrect(82.0, 28.0, 92.0, 200.0, 46.0);
-    fill(&mut pm, &capsule, &solid(255, 255, 255, 62), ts);
-    stroke(&mut pm, &capsule, &solid(255, 255, 255, 175), 3.0, ts);
-    fill(&mut pm, &rrect(92.0, 46.0, 7.0, 74.0, 3.5), &solid(255, 255, 255, 90), ts);
-    fill(&mut pm, &star(128.0, 76.0, 34.0), &white, ts);
-    for (y, c) in [(132.0, [255, 190, 110]), (166.0, [110, 232, 205]), (199.0, [255, 130, 150])] {
-        fill(&mut pm, &circle(128.0, y, 13.0), &solid(c[0], c[1], c[2], 255), ts);
-    }
-    fill(&mut pm, &star(204.0, 186.0, 17.0), &solid(255, 255, 255, 215), ts);
+    fill(&mut pm, &star(128.0, 132.0, 98.0), &solid(20, 8, 60, 70), ts);
+    fill(&mut pm, &star(128.0, 128.0, 98.0), &solid(255, 255, 255, 255), ts);
     pm
 }
 

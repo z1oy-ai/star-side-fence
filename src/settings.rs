@@ -2,7 +2,7 @@
 use crate::config::Slider;
 use crate::actions::ACTIONS;
 use crate::items::Look;
-use windows_sys::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_FULLOPEN, CHOOSECOLORW};
+use std::time::Instant;
 use crate::items::{self, Item, Kind, BUILTINS};
 use crate::ui::{self, Addr, Hit, View};
 use crate::win::{self, wide};
@@ -28,6 +28,9 @@ thread_local! {
     static PRESSED: Cell<Option<(Hit, f32)>> = const { Cell::new(None) };
     static MOVING: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     static EDITING: RefCell<Option<(Addr, String)>> = const { RefCell::new(None) };
+    static COLOUR: Cell<Option<(bool, [f32; 3])>> = const { Cell::new(None) };
+    static COLOUR_DRAG: Cell<Option<bool>> = const { Cell::new(None) }; // тянем тон?
+    static SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
     static FONTS: OnceCell<Option<ui::Fonts>> = const { OnceCell::new() };
 }
 
@@ -64,6 +67,8 @@ fn with_state<R>(f: impl FnOnce(&ui::State) -> R) -> R {
     let items = win::items();
     let editing = EDITING.with_borrow(|e| e.clone());
     let picked = PICKED.get();
+    let (star, _) = win::star();
+    let appear = SINCE.get().map_or(1.0, |t| (t.elapsed().as_secs_f32() / 0.22).min(1.0));
     f(&ui::State {
         tab: TAB.get(),
         view: VIEW.get(),
@@ -72,6 +77,9 @@ fn with_state<R>(f: impl FnOnce(&ui::State) -> R) -> R {
         editing: editing.as_ref().map(|(a, t)| (*a, t.as_str())),
         drag: MOVING.get(),
         picked,
+        colour: COLOUR.get(),
+        star: &star,
+        appear,
     })
 }
 
@@ -96,7 +104,17 @@ fn go(view: View) {
     VIEW.set(view);
     SCROLL.set(0);
     HOVER.set(None);
-    unsafe { refresh() };
+    COLOUR.set(None);
+    animate();
+}
+
+/// Запускает плавное появление страницы.
+fn animate() {
+    SINCE.set(Some(Instant::now()));
+    unsafe {
+        SetTimer(current(), 1, 15, None);
+        refresh();
+    }
 }
 
 unsafe fn work_area(hwnd: HWND) -> (RECT, RECT) {
@@ -165,6 +183,7 @@ pub unsafe fn open() {
     SetWindowPos(hwnd, HWND_TOP, x, y, w, h, 0);
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
+    animate();
 }
 
 unsafe fn paint(hwnd: HWND) {
@@ -172,7 +191,10 @@ unsafe fn paint(hwnd: HWND) {
     let dc = BeginPaint(hwnd, &mut ps);
     let (s, w, h) = metrics(hwnd);
     let cfg = win::config();
-    let images = win::images(VIEW.get());
+    let mut images = win::images(VIEW.get());
+    if TAB.get() == 5 {
+        images = vec![win::star().1.map(|p| (*p).clone())];
+    }
     with_state(|st| {
         with_fonts(|fonts| {
             let pm = ui::render(w, h, s, win::is_dark(&cfg), &cfg, st, &images, HOVER.get(), fonts);
@@ -225,18 +247,11 @@ unsafe fn slide_look(alpha: bool, w: f32, px: f32) {
     }
 }
 
-/// Системный выбор цвета.
-unsafe fn pick_colour(owner: HWND) -> Option<[u8; 3]> {
-    let mut custom = [0x00ff_ffffu32; 16];
-    let mut cc: CHOOSECOLORW = std::mem::zeroed();
-    cc.lStructSize = size_of::<CHOOSECOLORW>() as u32;
-    cc.hwndOwner = owner;
-    cc.lpCustColors = custom.as_mut_ptr();
-    cc.Flags = CC_FULLOPEN;
-    (ChooseColorW(&mut cc) != 0).then(|| {
-        let v = cc.rgbResult;
-        [v as u8, (v >> 8) as u8, (v >> 16) as u8]
-    })
+fn move_colour(w: f32, hue: bool, px: f32, py: f32) {
+    if let Some((accent, hsv)) = COLOUR.get() {
+        COLOUR.set(Some((accent, ui::drag_colour(w, hue, hsv, px, py))));
+        unsafe { refresh() };
+    }
 }
 
 unsafe fn slide(hwnd: HWND, slider: Slider, w: f32, px: f32) {
@@ -331,6 +346,7 @@ unsafe fn click(hwnd: HWND, hit: Hit) {
         }
         Hit::Back => {
             let to = match VIEW.get() {
+                View::Picker(a) if a == ui::STAR => View::Main,
                 View::Picker((Some(g), _)) => View::Group(g),
                 View::Picker((None, i)) if win::items().get(i).is_some_and(|x| x.kind == Kind::Group) => View::Group(i),
                 _ => View::Main,
@@ -417,13 +433,32 @@ unsafe fn click(hwnd: HWND, hit: Hit) {
             let colour = match i {
                 0 => None,
                 i if i <= ui::PRESETS.len() => Some(ui::PRESETS[i - 1]),
-                _ => match pick_colour(hwnd) {
-                    Some(c) => Some(c),
-                    None => return,
-                },
+                _ => {
+                    // своё окно выбора цвета, начинаем с текущего
+                    let look = current_group().and_then(|g| win::items().get(g).map(|x| x.look)).unwrap_or_default();
+                    let now = if accent { look.accent } else { look.bg };
+                    COLOUR.set(Some((accent, ui::rgb_to_hsv(now.unwrap_or(ui::ACCENT)))));
+                    refresh();
+                    return;
+                }
             };
             change_look(|l| if accent { l.accent = colour } else { l.bg = colour });
         }
+        Hit::ColourPreset(i) => {
+            if let Some((accent, _)) = COLOUR.get() {
+                COLOUR.set(Some((accent, ui::rgb_to_hsv(ui::PRESETS[i]))));
+            }
+        }
+        Hit::ColourOk => {
+            if let Some((accent, hsv)) = COLOUR.take() {
+                let c = Some(ui::hsv_to_rgb(hsv));
+                change_look(|l| if accent { l.accent = c } else { l.bg = c });
+            }
+        }
+        Hit::ColourCancel => COLOUR.set(None),
+        Hit::Sv | Hit::Hue => {}
+        Hit::MenuAnim(n) => change_look(|l| l.anim = n as u8),
+        Hit::StarPick => go(View::Picker(ui::STAR)),
         Hit::ResetLook => change_look(|l| *l = Look { hover: l.hover, ..Look::default() }),
         Hit::ApplyAll => {
             let mut all = win::items();
@@ -444,15 +479,20 @@ unsafe fn click(hwnd: HWND, hit: Hit) {
                 },
                 _ => String::new(),
             };
-            change_item(addr, |i| i.icon = icon);
+            if addr == ui::STAR {
+                win::set_star(&icon);
+            } else {
+                change_item(addr, |i| i.icon = icon);
+            }
             click(hwnd, Hit::Back);
         }
         Hit::Reset => {
+            win::set_star("");
             // сбрасываем внешний вид, способ открытия папок не трогаем
             let cfg = crate::config::Config { in_app: win::config().in_app, hide: win::config().hide, ..Default::default() };
             win::set_config(cfg, true);
         }
-        Hit::Theme(_) | Hit::Anim(_) | Hit::Spin | Hit::Mode(_) | Hit::Dock(_) | Hit::Material(_) | Hit::Hide(_) => {
+        Hit::Theme(_) | Hit::Anim(_) | Hit::StarAnim(_) | Hit::StarIdle(_) | Hit::Mode(_) | Hit::Dock(_) | Hit::Material(_) | Hit::Hide(_) => {
             let mut cfg = win::config();
             ui::apply(&mut cfg, hit);
             win::set_config(cfg, true);
@@ -502,6 +542,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             };
             TrackMouseEvent(&mut track);
             let (px, py, w, hit) = under(hwnd, lp);
+            if let Some(hue) = COLOUR_DRAG.get() {
+                move_colour(w, hue, px, py);
+                return 0;
+            }
             if let Some(slider) = DRAG.get() {
                 slide(hwnd, slider, w, px);
                 return 0;
@@ -552,6 +596,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let (px, py, w, hit) = under(hwnd, lp);
             commit_name();
             PRESSED.set(hit.map(|h| (h, py)));
+            if matches!(hit, Some(Hit::Sv | Hit::Hue)) {
+                let hue = hit == Some(Hit::Hue);
+                COLOUR_DRAG.set(Some(hue));
+                SetCapture(hwnd);
+                move_colour(w, hue, px, py);
+            }
             if let Some(Hit::Slider(slider)) = hit {
                 DRAG.set(Some(slider));
                 SetCapture(hwnd);
@@ -565,6 +615,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_LBUTTONUP => {
+            if COLOUR_DRAG.take().is_some() {
+                PRESSED.set(None);
+                ReleaseCapture();
+                return 0;
+            }
             if DRAG.get().is_some() {
                 ReleaseCapture(); // сохранение — в WM_CAPTURECHANGED
                 return 0;
@@ -587,7 +642,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             0
         }
+        WM_TIMER => {
+            refresh();
+            if SINCE.get().is_none_or(|t| t.elapsed().as_secs_f32() > 0.25) {
+                KillTimer(hwnd, wp);
+                SINCE.set(None);
+            }
+            0
+        }
         WM_CAPTURECHANGED => {
+            COLOUR_DRAG.set(None);
             LOOK_DRAG.set(None);
             if DRAG.take().is_some() {
                 win::set_config(win::config(), true);
@@ -603,6 +667,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let ch = wp as u32;
             if ch == 13 {
                 commit_name();
+                return 0;
+            }
+            if let Some((accent, _)) = COLOUR.get() {
+                if let Some(c) = (ch == 22).then(|| shell::clipboard_text(hwnd)).flatten().and_then(|t| ui::parse_hex(&t)) {
+                    COLOUR.set(Some((accent, ui::rgb_to_hsv(c))));
+                    refresh();
+                }
                 return 0;
             }
             let paste = (ch == 22).then(|| shell::clipboard_text(hwnd)).flatten();
@@ -621,7 +692,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_KEYDOWN if wp as u16 == VK_ESCAPE => {
-            if EDITING.take().is_some() {
+            if COLOUR.take().is_some() || EDITING.take().is_some() {
                 refresh();
             } else {
                 DestroyWindow(hwnd);
@@ -635,6 +706,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             DRAG.set(None);
             MOVING.set(None);
             PRESSED.set(None);
+            COLOUR.set(None);
+            COLOUR_DRAG.set(None);
+            SINCE.set(None);
             0
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),

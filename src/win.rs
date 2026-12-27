@@ -2,8 +2,8 @@ use crate::config::{Anim, Config, Theme};
 use crate::items::{self, Item, Kind};
 use crate::ui::View;
 use crate::glass::Glass;
-use crate::{actions, hide, sources, update};
-use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use crate::{actions, hide, sources, tray, update};
+use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use crate::{draw, folder, group, settings, shell, tip};
 use std::rc::Rc;
 use std::cell::{Cell, RefCell};
@@ -50,6 +50,11 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
     static CONFIG: Cell<Option<Config>> = const { Cell::new(None) };
     static PANEL: Cell<isize> = const { Cell::new(0) };
+    static START: Cell<Option<Instant>> = const { Cell::new(None) };
+    static MENU: Cell<bool> = const { Cell::new(false) };
+    static MANUAL: Cell<bool> = const { Cell::new(false) }; // спрятана из трея
+    static SHOW_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) }; // показана из трея
+    static STAR: std::cell::RefCell<Option<(String, Option<Rc<tiny_skia::Pixmap>>)>> = const { std::cell::RefCell::new(None) };
     static BASE: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // место без прилипания
     static GLASS_OK: Cell<bool> = const { Cell::new(true) };
     static DOCK_LEFT: Cell<bool> = const { Cell::new(true) };
@@ -250,6 +255,26 @@ pub fn add_item(item: Item) {
     }
 }
 
+/// Значок вместо звезды: пусто, «glyph:N» или путь к файлу.
+pub fn star() -> (String, Option<Rc<tiny_skia::Pixmap>>) {
+    STAR.with_borrow_mut(|s| {
+        s.get_or_insert_with(|| {
+            let icon = read("sidebar_star.txt").trim().to_string();
+            let image = (!icon.is_empty() && !icon.starts_with("glyph:"))
+                .then(|| shell::load_image(&icon).map(Rc::new))
+                .flatten();
+            (icon, image)
+        })
+        .clone()
+    })
+}
+
+pub fn set_star(icon: &str) {
+    write("sidebar_star.txt", icon);
+    STAR.set(None);
+    set_config(config(), false);
+}
+
 pub fn config() -> Config {
     CONFIG.get().unwrap_or_else(|| {
         let c = data_file("sidebar_settings.txt")
@@ -352,45 +377,73 @@ fn fingerprint(pm: &tiny_skia::Pixmap) -> u64 {
     pm.data().iter().step_by(13).fold(0xcbf29ce484222325, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
-/// Активное окно чужой программы (не рабочий стол и не панель задач).
-unsafe fn other_window() -> Option<(hide::Area, bool)> {
-    let fg = GetForegroundWindow();
-    if fg.is_null() || IsIconic(fg) != 0 {
+/// Окно чужой программы: видимые границы и есть ли заголовок. Служебные окна не в счёт.
+unsafe fn app_window(hwnd: HWND) -> Option<(hide::Area, bool)> {
+    if hwnd.is_null() || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
         return None;
     }
     let mut pid = 0;
-    GetWindowThreadProcessId(fg, &mut pid);
+    GetWindowThreadProcessId(hwnd, &mut pid);
     if pid == std::process::id() {
         return None;
     }
     let mut name = [0u16; 64];
-    let n = GetClassNameW(fg, name.as_mut_ptr(), name.len() as i32).max(0) as usize;
+    let n = GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32).max(0) as usize;
     let class = String::from_utf16_lossy(&name[..n]);
     if ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"].contains(&class.as_str()) {
+        return None;
+    }
+    // скрытые системой (другой рабочий стол, спящие приложения)
+    let mut cloaked = 0u32;
+    DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, &mut cloaked as *mut _ as *mut _, 4);
+    if cloaked != 0 {
         return None;
     }
     // видимые границы окна, без невидимой рамки и тени
     let mut r: RECT = std::mem::zeroed();
     let size = size_of::<RECT>() as u32;
-    if DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS as u32, &mut r as *mut _ as *mut _, size) != 0 {
-        GetWindowRect(fg, &mut r);
+    if DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS as u32, &mut r as *mut _ as *mut _, size) != 0 {
+        GetWindowRect(hwnd, &mut r);
     }
-    let titled = GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
+    let titled = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
     Some(([r.left, r.top, r.right, r.bottom], titled))
+}
+
+/// Залезает ли на панель какое-нибудь обычное окно.
+unsafe fn covered(panel: hide::Area) -> bool {
+    struct Search(hide::Area, bool);
+    unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> i32 {
+        let search = &mut *(data as *mut Search);
+        // оверлеи и прозрачные служебные окна не считаются
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let service = ex & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) != 0;
+        if !service && GetWindowTextLengthW(hwnd) > 0 {
+            if let Some((area, _)) = app_window(hwnd) {
+                search.1 |= hide::overlaps(area, search.0);
+            }
+        }
+        !search.1 as i32
+    }
+    let mut search = Search(panel, false);
+    EnumWindows(Some(each), &mut search as *mut _ as LPARAM);
+    search.1
 }
 
 /// Прячет или возвращает панель.
 unsafe fn auto_hide(hwnd: HWND) {
     let c = config();
     let shown = IsWindowVisible(hwnd) != 0;
-    let mut want = false;
-    if c.hide > 0 {
+    let mut want = MANUAL.get();
+    // после «Показать» из трея даём несколько секунд, чтобы дотянуться до панели
+    let asked = SHOW_UNTIL.get().is_some_and(|t| t > Instant::now());
+    // пока открыто своё меню или окошко, панель не убираем
+    if !want && !asked && c.hide > 0 && !MENU.get() && !group::is_open() && !folder::is_open() {
         let base = BASE.get();
         let (s, t, busy) = STATE.with_borrow(|st| (st.scale, st.t, st.drag_from.is_some()));
         if busy {
             return;
         }
-        let height = draw::height(t, c.anim, c.spin, count(), c.spacing);
+        let height = draw::height(t, c.anim, c.star_anim != 0, count(), c.spacing);
         let left = base.0 + (draw::PAD * s) as i32;
         let top = base.1 + (draw::PAD * s) as i32;
         let panel = [left, top, left + (draw::W * s) as i32, top + (height * s) as i32];
@@ -403,7 +456,9 @@ unsafe fn auto_hide(hwnd: HWND) {
         mi.cbSize = size_of::<MONITORINFO>() as u32;
         GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
         let m = mi.rcMonitor;
-        want = hide::wanted(c.hide, other_window(), [m.left, m.top, m.right, m.bottom], panel, near);
+        let screen = [m.left, m.top, m.right, m.bottom];
+        want = hide::fullscreen(app_window(GetForegroundWindow()), screen)
+            || (c.hide == 2 && !near && covered(panel));
     }
     if want && shown {
         tip::hide();
@@ -418,6 +473,34 @@ unsafe fn auto_hide(hwnd: HWND) {
         });
         STATE.with_borrow(|st| repaint(hwnd, st));
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+}
+
+unsafe fn tray_menu(hwnd: HWND) {
+    let toggle = if IsWindowVisible(hwnd) != 0 { "Спрятать панель" } else { "Показать панель" };
+    match popup(hwnd, &[(1, toggle), (2, "Настройки"), (3, "Проверить обновления"), (4, "Закрыть")]) {
+        1 => tray_toggle(hwnd),
+        2 => settings::open(),
+        3 => update::check(true),
+        4 => {
+            DestroyWindow(hwnd);
+        }
+        _ => {}
+    }
+}
+
+unsafe fn tray_toggle(hwnd: HWND) {
+    let visible = IsWindowVisible(hwnd) != 0;
+    MANUAL.set(visible);
+    if visible {
+        tip::hide();
+        group::close();
+        folder::close();
+        ShowWindow(hwnd, SW_HIDE);
+    } else {
+        STATE.with_borrow(|st| repaint(hwnd, st));
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SHOW_UNTIL.set(Some(Instant::now() + std::time::Duration::from_secs(5)));
     }
 }
 
@@ -440,7 +523,7 @@ unsafe fn effects(hwnd: HWND) {
         let left = base.0 as f32 + draw::PAD * s;
         let right = left + draw::W * s;
         let top = base.1 as f32 + draw::PAD * s;
-        let bottom = top + draw::height(st.t, c.anim, c.spin, count(), c.spacing) * s;
+        let bottom = top + draw::height(st.t, c.anim, c.star_anim != 0, count(), c.spacing) * s;
         let (px, py) = (cur.x as f32, cur.y as f32);
         let (nx, ny) = (px.clamp(left, right), py.clamp(top, bottom));
         let near = ((px - nx).powi(2) + (py - ny).powi(2)).sqrt() < 70.0 * s;
@@ -479,6 +562,7 @@ unsafe fn effects(hwnd: HWND) {
             st.drop.alpha = (st.drop.alpha - 0.15).max(0.0);
         }
         st.drop.stretch = (st.speed.abs() * 1.6).min(16.0);
+        dirty |= c.star_idle > 0;
         if (before.y - st.drop.y).abs() > 0.1 || (before.x - st.drop.x).abs() > 0.1 || before.alpha != st.drop.alpha {
             dirty = true;
         }
@@ -612,8 +696,10 @@ pub unsafe fn popup(hwnd: HWND, entries: &[(usize, &str)]) -> usize {
     let mut p = POINT { x: 0, y: 0 };
     GetCursorPos(&mut p);
     SetForegroundWindow(hwnd);
+    MENU.set(true);
     let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd, null());
     DestroyMenu(menu);
+    MENU.set(false);
     cmd as usize
 }
 
@@ -672,7 +758,9 @@ pub unsafe fn bitmap(pm: &tiny_skia::Pixmap) -> Option<(HDC, HBITMAP, HGDIOBJ)> 
 unsafe fn repaint(hwnd: HWND, st: &State) {
     let c = config();
     let all = loaded();
-    let mut faces = vec![draw::Face::Glyph(0)];
+    let (icon, image) = star();
+    let own = icon.strip_prefix("glyph:").and_then(|n| n.parse().ok()).map(draw::Face::Line);
+    let mut faces = vec![own.or(image.as_deref().map(draw::Face::Image)).unwrap_or(draw::Face::Glyph(0))];
     faces.extend(all.iter().map(|l| {
         if let Some(n) = l.item.glyph() {
             draw::Face::Line(n)
@@ -698,7 +786,9 @@ unsafe fn repaint(hwnd: HWND, st: &State) {
         t: st.t,
         anim: c.anim,
         dark: is_dark(&c),
-        spin: c.spin,
+        star_anim: c.star_anim,
+        star_idle: c.star_idle,
+        phase: START.get().map_or(0.0, |t| t.elapsed().as_secs_f32()),
         zoom: c.zoom / 100.0,
         step: c.spacing,
         opacity: c.opacity / 100.0,
@@ -1076,7 +1166,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             });
             0
         }
+        tray::WM_TRAY => {
+            match (lp & 0xffff) as u32 {
+                WM_LBUTTONUP => tray_toggle(hwnd),
+                WM_RBUTTONUP => tray_menu(hwnd),
+                _ => {}
+            }
+            0
+        }
+        m if m >= 0xC000 && m == tray::restarted() => {
+            tray::add(hwnd);
+            0
+        }
         WM_DESTROY => {
+            tray::remove(hwnd);
             PostQuitMessage(0);
             0
         }
@@ -1135,6 +1238,8 @@ pub fn run() {
         DragAcceptFiles(hwnd, 1);
         SetTimer(hwnd, TIMER_FX, 25, None);
         SetTimer(hwnd, TIMER_HIDE, 200, None);
+        tray::add(hwnd);
+        START.set(Some(Instant::now()));
         // остатки убранного меню серверов Discord
         for name in ["sidebar_discord.tsv", "sidebar_discord_app.txt", "sidebar_discord_first.txt", "sidebar_discord_hidden.txt"] {
             if let Some(f) = data_file(name) {

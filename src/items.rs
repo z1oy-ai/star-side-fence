@@ -26,6 +26,7 @@ pub struct Look {
     pub accent: Option<[u8; 3]>,
     pub round: Option<u8>,      // %
     pub opacity: Option<u8>,    // %
+    pub anim: u8,               // как появляется меню
 }
 
 impl Look {
@@ -37,6 +38,7 @@ impl Look {
             self.accent.map(|c| format!("ac={}", hex(c))),
             self.round.map(|v| format!("r={v}")),
             self.opacity.map(|v| format!("o={v}")),
+            (self.anim > 0).then(|| format!("a={}", self.anim)),
         ];
         parts.into_iter().flatten().collect::<Vec<_>>().join(";")
     }
@@ -53,6 +55,7 @@ impl Look {
                 "bg" => look.bg = colour(v),
                 "ac" => look.accent = colour(v),
                 "r" => look.round = v.parse().ok().map(|n: u8| n.min(100)),
+                "a" => look.anim = v.parse().ok().map_or(0, |n: u8| n.min(4)),
                 "o" => look.opacity = v.parse().ok().map(|n: u8| n.clamp(30, 100)),
                 _ => {}
             }
@@ -164,8 +167,12 @@ pub fn from_text(text: &str) -> Vec<Item> {
         let mut item = Item::new(kind, p[2]);
         item.icon = p[3].into();
         item.name = p[4].into();
-        item.style = p[5].parse().unwrap_or(0).min(3);
+        item.style = p[5].parse().unwrap_or(0).min(4);
         item.look = Look::from_text(p.get(6).copied().unwrap_or(""));
+        // раньше свои цвета накладывались на любой стиль — теперь у них свой
+        if item.look.bg.is_some() || item.look.accent.is_some() {
+            item.style = 4;
+        }
         // меню серверов убрано: на его месте остаётся обычная кнопка Discord
         if item.kind == Kind::Group && item.path == "discord" {
             item = Item::new(Kind::Builtin, "2");
@@ -199,8 +206,8 @@ mod tests {
     fn roundtrip() {
         let mut g = Item::new(Kind::Group, "");
         g.name = "Игры".into();
-        g.style = 1;
-        g.look = Look { hover: true, bg: Some([1, 2, 255]), accent: None, round: Some(40), opacity: Some(80) };
+        g.style = 4;
+        g.look = Look { hover: true, bg: Some([1, 2, 255]), accent: None, round: Some(40), opacity: Some(80), anim: 2 };
         g.children.push(Item::new(Kind::Link, "https://www.youtube.com/x"));
         let mut v = defaults();
         v.push(g);

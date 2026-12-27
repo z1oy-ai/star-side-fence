@@ -59,6 +59,10 @@ pub unsafe fn toggle(index: usize, anchor: RECT) {
     show(index, anchor, false);
 }
 
+pub fn is_open() -> bool {
+    STATE.with_borrow(|s| s.is_some())
+}
+
 /// Открытие наведением: без захвата фокуса, закрывается, когда курсор уходит.
 pub unsafe fn hover_open(index: usize, anchor: RECT) {
     if STATE.with_borrow(|s| s.as_ref().is_some_and(|s| s.index == index)) {

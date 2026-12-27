@@ -3,10 +3,10 @@
 pub enum Theme { Dark, Light, System }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Anim { Smooth, Spring, Cascade, Off }
+pub enum Anim { Smooth, Spring, Cascade, Off, Bounce, Elastic, Side }
 
 pub const THEMES: [Theme; 3] = [Theme::Dark, Theme::Light, Theme::System];
-pub const ANIMS: [Anim; 4] = [Anim::Smooth, Anim::Spring, Anim::Cascade, Anim::Off];
+pub const ANIMS: [Anim; 7] = [Anim::Smooth, Anim::Spring, Anim::Cascade, Anim::Off, Anim::Bounce, Anim::Elastic, Anim::Side];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Slider { Speed, Size, Spacing, Opacity, Zoom, Round, Blur, Tint, Refract, Magnet }
@@ -57,7 +57,8 @@ impl Slider {
 pub struct Config {
     pub theme: Theme,
     pub anim: Anim,
-    pub spin: bool,
+    pub star_anim: usize, // звезда при открытии: нет, вращение, пульс, прыжок, качание, переворот
+    pub star_idle: usize, // в покое: нет, дыхание, вращение, мерцание
     pub dock: bool,   // стиль «у края экрана»
     pub round: f32,   // скругление, %
     pub glass: usize, // 0 градиент, 1 матовое, 2 прозрачное, 3 размытие
@@ -79,8 +80,9 @@ impl Default for Config {
         Config {
             theme: Theme::System,
             anim: Anim::Smooth,
-            spin: true,
-            hide: 1,
+            star_anim: 1,
+            star_idle: 0,
+            hide: 2,
             in_app: false,
             dock: false,
             round: 100.0,
@@ -139,10 +141,10 @@ impl Config {
         let theme = THEMES.iter().position(|x| *x == self.theme).unwrap_or(2);
         let anim = ANIMS.iter().position(|x| *x == self.anim).unwrap_or(0);
         let mut out = format!(
-            "theme={theme}\nanim={anim}\nspin={}\nin_app={}\ndock={}\n",
-            self.spin as u8, self.in_app as u8, self.dock as u8
+            "theme={theme}\nanim={anim}\nstar_anim={}\nstar_idle={}\nin_app={}\ndock={}\n",
+            self.star_anim, self.star_idle, self.in_app as u8, self.dock as u8
         );
-        out += &format!("glass={}\nhide={}\n", self.glass, self.hide);
+        out += &format!("glass={}\ncover={}\n", self.glass, self.hide);
         for s in SLIDERS {
             out += &format!("{}={}\n", s.key(), self.get(s));
         }
@@ -159,9 +161,12 @@ impl Config {
             match key {
                 "theme" => c.theme = *THEMES.get(v as usize).unwrap_or(&c.theme),
                 "anim" => c.anim = *ANIMS.get(v as usize).unwrap_or(&c.anim),
-                "spin" => c.spin = v != 0.0,
+                // старая настройка «звезда крутится»
+                "spin" if v == 0.0 => c.star_anim = 0,
+                "star_anim" => c.star_anim = (v as usize).min(5),
+                "star_idle" => c.star_idle = (v as usize).min(3),
                 "in_app" => c.in_app = v != 0.0,
-                "hide" => c.hide = (v as usize).min(2),
+                "cover" => c.hide = (v as usize).min(2),
                 "dock" => c.dock = v != 0.0,
                 "glass" => c.glass = (v as usize).min(3),
                 _ => {

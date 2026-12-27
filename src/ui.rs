@@ -24,6 +24,8 @@ pub struct Fonts {
 
 /// Адрес кнопки: (номер мини-группы, номер пункта). Без группы — сама панель.
 pub type Addr = (Option<usize>, usize);
+/// Особый адрес: значок вместо звезды.
+pub const STAR: Addr = (None, usize::MAX);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum View {
@@ -43,6 +45,12 @@ pub struct State<'a> {
     pub drag: Option<(usize, usize)>,
     /// Какая по счёту мини-группа выбрана на вкладке «Мини-группы».
     pub picked: usize,
+    /// Открыто окно цвета: (акцент?, [тон, насыщенность, яркость]).
+    pub colour: Option<(bool, [f32; 3])>,
+    /// Значок вместо звезды.
+    pub star: &'a str,
+    /// Появление страницы 0..1.
+    pub appear: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -52,7 +60,15 @@ pub enum Hit {
     Maximize,
     Theme(usize),
     Anim(usize),
-    Spin,
+    StarAnim(usize),
+    StarIdle(usize),
+    StarPick,
+    MenuAnim(usize),
+    Sv,
+    Hue,
+    ColourPreset(usize),
+    ColourOk,
+    ColourCancel,
     Slider(Slider),
     Reset,
     Tab(usize),
@@ -96,12 +112,12 @@ fn content_x(w: f32) -> (f32, f32) {
 fn track(w: f32, s: Slider) -> (f32, f32, f32) {
     let (x, cw) = content_x(w);
     let y = match s {
-        Slider::Speed => 310.0,
-        Slider::Size => 392.0,
-        Slider::Spacing => 434.0,
-        Slider::Opacity => 476.0,
-        Slider::Zoom => 518.0,
-        Slider::Round => 560.0,
+        Slider::Speed => 345.0,
+        Slider::Size => 428.0,
+        Slider::Spacing => 468.0,
+        Slider::Opacity => 508.0,
+        Slider::Zoom => 548.0,
+        Slider::Round => 588.0,
         Slider::Blur => 182.0,
         Slider::Tint => 224.0,
         Slider::Refract => 266.0,
@@ -176,7 +192,7 @@ pub fn groups(st: &State) -> (Vec<usize>, Option<usize>) {
 
 fn look_track(w: f32, alpha: bool) -> (f32, f32, f32) {
     let (x, cw) = content_x(w);
-    (x + 190.0, if alpha { 426.0 } else { 390.0 }, cw - 280.0)
+    (x + 190.0, if alpha { 442.0 } else { 410.0 }, cw - 280.0)
 }
 
 fn look_range(alpha: bool) -> (f32, f32) {
@@ -194,13 +210,82 @@ pub fn look_value(w: f32, alpha: bool, px: f32) -> u8 {
 fn swatch(w: f32, accent: bool, i: usize) -> R {
     let (x, cw) = content_x(w);
     let each = cw / (PRESETS.len() + 2) as f32;
-    (x + i as f32 * each + (each - 28.0) / 2.0, if accent { 328.0 } else { 262.0 }, 28.0, 28.0)
+    (x + i as f32 * each + (each - 28.0) / 2.0, if accent { 352.0 } else { 296.0 }, 28.0, 28.0)
 }
 
 fn glyph_cell(w: f32, i: usize) -> R {
     let (x, cw) = content_x(w);
     let each = (cw - 24.0) / PICK_COLS as f32;
     (x + 12.0 + (i % PICK_COLS) as f32 * each + 3.0, 128.0 + (i / PICK_COLS) as f32 * 54.0, each - 6.0, 48.0)
+}
+
+pub fn hsv_to_rgb([h, s, v]: [f32; 3]) -> [u8; 3] {
+    let k = |n: f32| {
+        let k = (n + h * 6.0) % 6.0;
+        ((v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)) * 255.0).round() as u8
+    };
+    [k(5.0), k(3.0), k(1.0)]
+}
+
+pub fn rgb_to_hsv(c: [u8; 3]) -> [f32; 3] {
+    let [r, g, b] = c.map(|v| v as f32 / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let d = max - min;
+    let h = if d == 0.0 {
+        0.0
+    } else if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    [h / 6.0, if max == 0.0 { 0.0 } else { d / max }, max]
+}
+
+pub fn parse_hex(t: &str) -> Option<[u8; 3]> {
+    let t = t.trim().trim_start_matches('#');
+    if t.len() != 6 || !t.is_ascii() {
+        return None;
+    }
+    let v = u32::from_str_radix(t, 16).ok()?;
+    Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+}
+
+const MODAL_W: f32 = 372.0;
+const MODAL_H: f32 = 430.0;
+
+fn modal(w: f32) -> (f32, f32) {
+    ((w - MODAL_W) / 2.0, (H - MODAL_H) / 2.0)
+}
+
+fn sv_area(w: f32) -> R {
+    let (x, y) = modal(w);
+    (x + 20.0, y + 52.0, MODAL_W - 40.0, 180.0)
+}
+
+fn hue_area(w: f32) -> R {
+    let (x, y) = modal(w);
+    (x + 20.0, y + 248.0, MODAL_W - 40.0, 18.0)
+}
+
+fn colour_preset(w: f32, i: usize) -> R {
+    let (x, y) = modal(w);
+    let each = (MODAL_W - 40.0) / PRESETS.len() as f32;
+    (x + 20.0 + i as f32 * each + (each - 26.0) / 2.0, y + 342.0, 26.0, 26.0)
+}
+
+/// Новый цвет по положению курсора в квадрате или на полосе тона.
+pub fn drag_colour(w: f32, hue: bool, mut hsv: [f32; 3], px: f32, py: f32) -> [f32; 3] {
+    let (x, y, rw, rh) = if hue { hue_area(w) } else { sv_area(w) };
+    let u = ((px - x) / rw).clamp(0.0, 1.0);
+    if hue {
+        hsv[0] = u.min(0.999);
+    } else {
+        hsv[1] = u;
+        hsv[2] = 1.0 - ((py - y) / rh).clamp(0.0, 1.0);
+    }
+    hsv
 }
 
 /// Все активные области окна. Та, что раньше в списке, важнее.
@@ -214,19 +299,47 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
         (Hit::Tab(3), (14.0, 132.0, SIDE - 28.0, 32.0)),
         (Hit::Tab(1), (14.0, 170.0, SIDE - 28.0, 32.0)),
         (Hit::Tab(4), (14.0, 208.0, SIDE - 28.0, 32.0)),
+        (Hit::Tab(5), (14.0, 246.0, SIDE - 28.0, 32.0)),
         (Hit::Reset, (14.0, H - 52.0, SIDE - 28.0, 32.0)),
         (Hit::Update, (14.0, H - 88.0, SIDE - 28.0, 32.0)),
     ];
     let (x, cw) = content_x(w);
+    if st.colour.is_some() {
+        v.truncate(3); // только кружки заголовка
+        let (mx, my) = modal(w);
+        v.push((Hit::Sv, sv_area(w)));
+        v.push((Hit::Hue, hue_area(w)));
+        v.extend((0..PRESETS.len()).map(|i| (Hit::ColourPreset(i), colour_preset(w, i))));
+        v.push((Hit::ColourCancel, (mx + 20.0, my + 382.0, 160.0, 34.0)));
+        v.push((Hit::ColourOk, (mx + MODAL_W - 180.0, my + 382.0, 160.0, 34.0)));
+        return v;
+    }
+    if let View::Picker(_) = st.view {
+        v.push((Hit::Back, (x, 56.0, 90.0, 30.0)));
+        let first = st.scroll * PICK_COLS;
+        let shown = first..glyphs::count().min(first + PICK_COLS * PICK_ROWS);
+        v.extend(shown.map(|i| (Hit::Glyph(i), glyph_cell(w, i - first))));
+        let mut b = buttons(w, 420.0, 2);
+        v.extend(b.next().map(|r| (Hit::IconFile, r)));
+        v.extend(b.next().map(|r| (Hit::IconDefault, r)));
+        return v;
+    }
+    if st.tab == 5 {
+        v.extend(buttons(w, 214.0, 1).map(|r| (Hit::StarPick, (r.0 + 14.0, r.1, r.2 - 28.0, r.3))));
+        v.extend(segments(w, 290.0, 3).enumerate().map(|(i, r)| (Hit::StarAnim(i), r)));
+        v.extend(segments(w, 326.0, 3).enumerate().map(|(i, r)| (Hit::StarAnim(i + 3), r)));
+        v.extend(segments(w, 402.0, 4).enumerate().map(|(i, r)| (Hit::StarIdle(i), r)));
+        return v;
+    }
     if st.tab == 0 {
         v.extend(segments(w, 86.0, 3).enumerate().map(|(i, r)| (Hit::Theme(i), r)));
         v.extend(segments(w, 166.0, 2).enumerate().map(|(i, r)| (Hit::Dock(i), r)));
         v.extend(segments(w, 248.0, 4).enumerate().map(|(i, r)| (Hit::Anim(i), r)));
+        v.extend(segments(w, 284.0 - 0.0, 3).enumerate().map(|(i, r)| (Hit::Anim(i + 4), r)));
         for s in crate::config::LOOK {
             let (tx, ty, len) = track(w, s);
             v.push((Hit::Slider(s), (tx - 10.0, ty - 14.0, len + 20.0, 28.0)));
         }
-        v.push((Hit::Spin, (x, 598.0, cw, 46.0)));
         return v;
     }
     if st.tab == 2 {
@@ -249,10 +362,13 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
         let (x, cw) = content_x(w);
         v.push((Hit::Pick(false), (x + 8.0, 70.0, 40.0, 30.0)));
         v.push((Hit::Pick(true), (x + cw - 48.0, 70.0, 40.0, 30.0)));
-        v.extend(segments(w, 136.0, 2).enumerate().map(|(i, r)| (Hit::Open(i == 1), r)));
-        v.extend(segments(w, 200.0, 4).enumerate().map(|(i, r)| (Hit::Style(i), r)));
-        for accent in [false, true] {
-            v.extend((0..PRESETS.len() + 2).map(|i| (Hit::Swatch(accent, i), swatch(w, accent, i))));
+        v.extend(segments(w, 127.0, 2).enumerate().map(|(i, r)| (Hit::Open(i == 1), r)));
+        v.extend(segments(w, 181.0, 5).enumerate().map(|(i, r)| (Hit::MenuAnim(i), r)));
+        v.extend(segments(w, 235.0, 5).enumerate().map(|(i, r)| (Hit::Style(i), r)));
+        if groups(st).1.is_some_and(|g| st.items[g].style == group_ui::OWN) {
+            for accent in [false, true] {
+                v.extend((0..PRESETS.len() + 2).map(|i| (Hit::Swatch(accent, i), swatch(w, accent, i))));
+            }
         }
         for alpha in [false, true] {
             let (tx, ty, len) = look_track(w, alpha);
@@ -263,17 +379,6 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
         v.extend(low.next().map(|r| (Hit::ResetLook, r)));
         return v;
     }
-    if let View::Picker(_) = st.view {
-        v.push((Hit::Back, (x, 56.0, 90.0, 30.0)));
-        let first = st.scroll * PICK_COLS;
-        let shown = first..glyphs::count().min(first + PICK_COLS * PICK_ROWS);
-        v.extend(shown.map(|i| (Hit::Glyph(i), glyph_cell(w, i - first))));
-        let mut b = buttons(w, 420.0, 2);
-        v.extend(b.next().map(|r| (Hit::IconFile, r)));
-        v.extend(b.next().map(|r| (Hit::IconDefault, r)));
-        return v;
-    }
-
     let (items, group) = list(st);
     let (top, visible) = list_area(st.view);
     for (row, (i, item)) in items.iter().enumerate().skip(st.scroll).take(visible).enumerate() {
@@ -290,7 +395,7 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
         v.push((Hit::Back, (x, 52.0, 90.0, 30.0)));
         v.push((Hit::Rename((None, g)), (x + 58.0, 98.0, cw - 190.0, 34.0)));
         v.push((Hit::Icon((None, g)), (x + 10.0, 95.0, 40.0, 40.0)));
-        v.extend(segments(w, 188.0, 4).enumerate().map(|(i, r)| (Hit::Style(i), r)));
+        v.extend(segments(w, 188.0, 5).enumerate().map(|(i, r)| (Hit::Style(i), r)));
         let source = st.items.get(g).map_or("", |i| i.path.as_str());
         if !source.is_empty() {
             v.extend(buttons(w, 560.0, 1).map(|r| (Hit::Unhide, r)));
@@ -320,7 +425,8 @@ pub fn apply(c: &mut Config, hit: Hit) {
     match hit {
         Hit::Theme(i) => c.theme = THEMES[i],
         Hit::Anim(i) => c.anim = ANIMS[i],
-        Hit::Spin => c.spin = !c.spin,
+        Hit::StarAnim(i) => c.star_anim = i,
+        Hit::StarIdle(i) => c.star_idle = i,
         Hit::Mode(i) => c.in_app = i == 1,
         Hit::Dock(i) => c.dock = i == 1,
         Hit::Material(i) => c.glass = i,
@@ -342,6 +448,24 @@ impl Canvas<'_> {
     pub fn rect(&mut self, r: R, radius: f32, c: [u8; 3]) {
         let ts = Transform::from_scale(self.s, self.s);
         fill(&mut self.pm, &rrect(r.0, r.1, r.2, r.3, radius), &solid(c[0], c[1], c[2], 255), ts);
+    }
+
+    /// Карточка: мягкая тень, тонкая рамка и заливка.
+    pub fn card(&mut self, r: R, p: &Palette) {
+        let ts = Transform::from_scale(self.s, self.s);
+        for i in 1..4 {
+            let g = i as f32;
+            fill(&mut self.pm, &rrect(r.0 - g, r.1 - g + 2.0, r.2 + g * 2.0, r.3 + g * 2.0, 14.0 + g), &solid(0, 0, 0, 10), ts);
+        }
+        self.rect(r, 14.0, p.line);
+        self.rect((r.0 + 1.0, r.1 + 1.0, r.2 - 2.0, r.3 - 2.0), 13.0, p.card);
+    }
+
+    /// Выбранный элемент: акцентный градиент.
+    pub fn accent(&mut self, r: R, radius: f32) {
+        let ts = Transform::from_scale(self.s, self.s);
+        let paint = crate::draw::vgrad(r.1, r.1 + r.3, &[(0.0, [132, 118, 246, 255]), (1.0, [96, 80, 222, 255])]);
+        fill(&mut self.pm, &rrect(r.0, r.1, r.2, r.3, radius), &paint, ts);
     }
 
     pub fn dot(&mut self, x: f32, y: f32, r: f32, c: [u8; 4]) {
@@ -445,12 +569,17 @@ pub fn render(w: f32, h: f32, s: f32, dark: bool, c: &Config, st: &State, images
     cv.rect((0.0, 0.0, SIDE, h), 0.0, p.side);
     title_bar(&mut cv, w, &p, hover);
 
-    for (i, name, y) in [(0, "Оформление", 56.0), (2, "Стекло", 94.0), (3, "Мини-группы", 132.0), (1, "Кнопки", 170.0), (4, "Поведение", 208.0)] {
+    let tabs = [(0, "Оформление", 20, 56.0), (2, "Стекло", 12, 94.0), (3, "Мини-группы", 23, 132.0), (1, "Кнопки", 2, 170.0), (4, "Поведение", 7, 208.0), (5, "Звезда", 5, 246.0)];
+    for (i, name, glyph, y) in tabs {
         let on = i == st.tab;
-        if on || hover == Some(Hit::Tab(i)) {
-            cv.rect((14.0, y, SIDE - 28.0, 32.0), 8.0, if on { ACCENT } else { p.over });
+        if on {
+            cv.accent((14.0, y, SIDE - 28.0, 32.0), 10.0);
+        } else if hover == Some(Hit::Tab(i)) {
+            cv.rect((14.0, y, SIDE - 28.0, 32.0), 10.0, p.over);
         }
-        cv.text(name, 28.0, y + 16.0, 13.5, on, if on { WHITE } else { p.main }, Align::Left);
+        let ink = if on { WHITE } else { p.main };
+        cv.line_icon(glyph, 32.0, y + 16.0, 16.0, if on { WHITE } else { p.dim });
+        cv.text(name, 48.0, y + 16.0, 13.5, on, ink, Align::Left);
     }
     if hover == Some(Hit::Update) {
         cv.rect((14.0, H - 88.0, SIDE - 28.0, 32.0), 8.0, p.over);
@@ -462,14 +591,158 @@ pub fn render(w: f32, h: f32, s: f32, dark: bool, c: &Config, st: &State, images
     cv.text("Сбросить оформление", 24.0, H - 36.0, 12.0, false, p.dim, Align::Left);
 
     match (st.tab, st.view) {
+        (_, View::Picker(_)) => picker(&mut cv, w, &p, st.scroll, hover),
+        (5, _) => star_tab(&mut cv, w, &p, c, st, images, hover),
         (0, _) => look_tab(&mut cv, w, &p, c, hover),
         (2, _) => glass_tab(&mut cv, w, &p, c, dark, hover),
         (4, _) => behaviour_tab(&mut cv, w, &p, c, hover),
         (3, _) => menus_tab(&mut cv, w, &p, c, st, hover),
-        (_, View::Picker(_)) => picker(&mut cv, w, &p, st.scroll, hover),
         _ => list_view(&mut cv, w, &p, c, st, images, hover),
     }
+    if st.appear < 1.0 {
+        reveal(&mut cv, st.appear, p.bg);
+    }
+    if let Some((accent, hsv)) = st.colour {
+        colour_modal(&mut cv, w, &p, accent, hsv, hover);
+    }
     cv.pm
+}
+
+/// Страница всплывает снизу и проявляется.
+fn reveal(cv: &mut Canvas, t: f32, bg: [u8; 3]) {
+    let e = 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3);
+    let (pw, ph) = (cv.pm.width() as usize, cv.pm.height() as usize);
+    let (x0, y0) = ((SIDE * cv.s) as usize, (TITLE_H * cv.s) as usize);
+    let shift = ((1.0 - e) * 18.0 * cv.s) as usize;
+    let data = cv.pm.data_mut();
+    for y in (y0..ph).rev() {
+        for x in x0..pw {
+            let to = (y * pw + x) * 4;
+            let from = y.checked_sub(shift).filter(|&v| v >= y0).map(|v| (v * pw + x) * 4);
+            for k in 0..3 {
+                let v = from.map_or(bg[k], |f| data[f + k]);
+                data[to + k] = (bg[k] as f32 + (v as f32 - bg[k] as f32) * e) as u8;
+            }
+        }
+    }
+}
+
+/// Своё окно выбора цвета поверх настроек.
+fn colour_modal(cv: &mut Canvas, w: f32, p: &Palette, accent: bool, hsv: [f32; 3], hover: Option<Hit>) {
+    // затемняем всё, что сзади
+    for px in cv.pm.data_mut().chunks_exact_mut(4) {
+        for k in 0..3 {
+            px[k] = (px[k] as u32 * 45 / 100) as u8;
+        }
+    }
+    let (x, y) = modal(w);
+    let ts = Transform::from_scale(cv.s, cv.s);
+    for i in 1..8 {
+        let g = i as f32 * 2.0;
+        fill(&mut cv.pm, &rrect(x - g, y - g + 6.0, MODAL_W + g * 2.0, MODAL_H + g * 2.0, 20.0 + g), &solid(0, 0, 0, 16), ts);
+    }
+    cv.rect((x, y, MODAL_W, MODAL_H), 20.0, p.card);
+    cv.text(if accent { "Цвет акцента" } else { "Цвет фона" }, x + MODAL_W / 2.0, y + 27.0, 15.0, true, p.main, Align::Center);
+
+    // квадрат насыщенности и яркости
+    let (sx, sy, sw, sh) = sv_area(w);
+    let pure = hsv_to_rgb([hsv[0], 1.0, 1.0]);
+    let (pw, ph) = ((sw * cv.s) as u32, (sh * cv.s) as u32);
+    if let Some(mut pm) = Pixmap::new(pw.max(1), ph.max(1)) {
+        for (i, px) in pm.data_mut().chunks_exact_mut(4).enumerate() {
+            let u = (i as u32 % pw) as f32 / pw as f32;
+            let v = 1.0 - (i as u32 / pw) as f32 / ph as f32;
+            for k in 0..3 {
+                px[k] = ((255.0 + (pure[k] as f32 - 255.0) * u) * v) as u8;
+            }
+            px[3] = 255;
+        }
+        round_blit(cv, &pm, (sx, sy, sw, sh), 12.0);
+    }
+    // полоса тона
+    let (hx, hy, hw, hh) = hue_area(w);
+    let (pw, ph) = ((hw * cv.s) as u32, (hh * cv.s) as u32);
+    if let Some(mut pm) = Pixmap::new(pw.max(1), ph.max(1)) {
+        for (i, px) in pm.data_mut().chunks_exact_mut(4).enumerate() {
+            let c = hsv_to_rgb([(i as u32 % pw) as f32 / pw as f32, 1.0, 1.0]);
+            px.copy_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+        round_blit(cv, &pm, (hx, hy, hw, hh), 9.0);
+    }
+    let now = hsv_to_rgb(hsv);
+    for (cx, cy, r) in [(sx + hsv[1] * sw, sy + (1.0 - hsv[2]) * sh, 9.0), (hx + hsv[0] * hw, hy + hh / 2.0, 11.0)] {
+        cv.dot(cx, cy + 1.0, r + 1.0, [0, 0, 0, 90]);
+        cv.dot(cx, cy, r, [255, 255, 255, 255]);
+        let inner = if r > 10.0 { hsv_to_rgb([hsv[0], 1.0, 1.0]) } else { now };
+        cv.dot(cx, cy, r - 3.0, [inner[0], inner[1], inner[2], 255]);
+    }
+
+    // образец и код цвета
+    cv.rect((x + 20.0, y + 282.0, 72.0, 42.0), 12.0, p.line);
+    cv.rect((x + 22.0, y + 284.0, 68.0, 38.0), 10.0, now);
+    cv.text(&format!("#{:02X}{:02X}{:02X}", now[0], now[1], now[2]), x + 108.0, y + 294.0, 16.0, true, p.main, Align::Left);
+    cv.text("Ctrl+V вставит код цвета", x + 108.0, y + 314.0, 11.5, false, p.dim, Align::Left);
+    for (i, c) in PRESETS.iter().enumerate() {
+        let (cx, cy, cw, ch) = colour_preset(w, i);
+        let ring = if hover == Some(Hit::ColourPreset(i)) { ACCENT } else { p.line };
+        cv.rect((cx - 2.0, cy - 2.0, cw + 4.0, ch + 4.0), 15.0, ring);
+        cv.rect((cx, cy, cw, ch), 13.0, *c);
+    }
+    let cancel = if hover == Some(Hit::ColourCancel) { p.over } else { p.seg };
+    button(cv, (x + 20.0, y + 382.0, 160.0, 34.0), "Отмена", cancel, p.main);
+    cv.accent((x + MODAL_W - 180.0, y + 382.0, 160.0, 34.0), 10.0);
+    cv.text("Готово", x + MODAL_W - 100.0, y + 399.0, 12.5, true, WHITE, Align::Center);
+}
+
+/// Кладёт картинку, обрезав углы.
+fn round_blit(cv: &mut Canvas, pm: &Pixmap, r: R, radius: f32) {
+    let mut paint = Paint::default();
+    paint.anti_alias = true;
+    paint.shader = Pattern::new(
+        pm.as_ref(),
+        SpreadMode::Pad,
+        FilterQuality::Nearest,
+        1.0,
+        Transform::from_row(1.0 / cv.s, 0.0, 0.0, 1.0 / cv.s, r.0, r.1),
+    );
+    fill(&mut cv.pm, &rrect(r.0, r.1, r.2, r.3, radius), &paint, Transform::from_scale(cv.s, cv.s));
+}
+
+fn star_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, images: &[Option<Pixmap>], hover: Option<Hit>) {
+    let (x, cw) = content_x(w);
+    caption(cv, w, p, 62.0, "ЗНАЧОК КНОПКИ МЕНЮ");
+    cv.card((x, 76.0, cw, 184.0), p);
+    let cx = x + cw / 2.0;
+    cv.accent((cx - 46.0, 96.0, 92.0, 92.0), 46.0);
+    let own = st.star.strip_prefix("glyph:").and_then(|n| n.parse::<usize>().ok());
+    if let Some(g) = own {
+        cv.line_icon(g, cx, 142.0, 44.0, WHITE);
+    } else if let Some(img) = images.first().and_then(|i| i.as_ref()).filter(|_| !st.star.is_empty()) {
+        let k = 52.0 * cv.s / img.width().max(img.height()) as f32;
+        let tr = Transform::from_row(k, 0.0, 0.0, k, (cx - 26.0) * cv.s, 116.0 * cv.s);
+        let pp = PixmapPaint { quality: FilterQuality::Bicubic, ..PixmapPaint::default() };
+        cv.pm.draw_pixmap(0, 0, img.as_ref(), &pp, tr, None);
+    } else {
+        let ic = crate::draw::icon(0, 1.9 * cv.s);
+        let at = (cx * cv.s - ic.width() as f32 / 2.0, 142.0 * cv.s - ic.height() as f32 / 2.0);
+        cv.pm.draw_pixmap(at.0 as i32, at.1 as i32, ic.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    }
+    for r in buttons(w, 214.0, 1).map(|r| (r.0 + 14.0, r.1, r.2 - 28.0, r.3)) {
+        button(cv, r, "Заменить на свой значок", if hover == Some(Hit::StarPick) { p.over } else { p.seg }, p.main);
+    }
+
+    caption(cv, w, p, 272.0, "АНИМАЦИЯ ПРИ ОТКРЫТИИ");
+    cv.card((x, 282.0, cw, 82.0), p);
+    let names = ["Нет", "Вращение", "Пульс", "Прыжок", "Качание", "Переворот"];
+    for (row, part) in names.chunks(3).enumerate() {
+        let selected = c.star_anim.checked_sub(row * 3).unwrap_or(9);
+        let make: fn(usize) -> Hit = if row == 0 { Hit::StarAnim } else { |i| Hit::StarAnim(i + 3) };
+        segmented(cv, w, p, 290.0 + row as f32 * 36.0, part, selected, hover, make);
+    }
+    caption(cv, w, p, 384.0, "АНИМАЦИЯ В ПОКОЕ");
+    cv.card((x, 394.0, cw, 48.0), p);
+    segmented(cv, w, p, 402.0, &["Нет", "Дыхание", "Вращение", "Мерцание"], c.star_idle, hover, Hit::StarIdle);
+    cv.text("Значок можно взять из набора или из любой своей картинки", cx, 470.0, 12.0, false, p.dim, Align::Center);
 }
 
 fn title_bar(cv: &mut Canvas, w: f32, p: &Palette, hover: Option<Hit>) {
@@ -512,13 +785,16 @@ fn title_bar(cv: &mut Canvas, w: f32, p: &Palette, hover: Option<Hit>) {
     cv.text("Настройки", SIDE + (w - SIDE) / 2.0, 22.0, 13.5, true, p.main, Align::Center);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn segmented(cv: &mut Canvas, w: f32, p: &Palette, y: f32, names: &[&str], selected: usize, hover: Option<Hit>, make: fn(usize) -> Hit) {
     let (x, cw) = content_x(w);
     cv.rect((x + 10.0, y - 2.0, cw - 20.0, 34.0), 10.0, p.seg);
     for (i, r) in segments(w, y, names.len()).enumerate() {
         let on = i == selected;
-        if on || hover == Some(make(i)) {
-            cv.rect(r, 8.0, if on { ACCENT } else { p.over });
+        if on {
+            cv.accent(r, 8.0);
+        } else if hover == Some(make(i)) {
+            cv.rect(r, 8.0, p.over);
         }
         cv.text(names[i], r.0 + r.2 / 2.0, y + 15.0, 13.0, on, if on { WHITE } else { p.main }, Align::Center);
     }
@@ -592,12 +868,12 @@ fn sample_glass(cv: &mut Canvas, x: f32, y: f32, width: f32, c: &Config, dark: b
 fn glass_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, dark: bool, hover: Option<Hit>) {
     let (x, cw) = content_x(w);
     caption(cv, w, p, 62.0, "МАТЕРИАЛ ПАНЕЛИ");
-    cv.rect((x, 76.0, cw, 50.0), 14.0, p.card);
+    cv.card((x, 76.0, cw, 50.0), p);
     segmented(cv, w, p, 86.0, &MATERIALS, c.glass, hover, Hit::Material);
     caption(cv, w, p, 144.0, "СТЕКЛО");
-    cv.rect((x, 158.0, cw, 134.0), 14.0, p.card);
+    cv.card((x, 158.0, cw, 134.0), p);
     caption(cv, w, p, 328.0, "КУРСОР");
-    cv.rect((x, 344.0, cw, 48.0), 14.0, p.card);
+    cv.card((x, 344.0, cw, 48.0), p);
     for sl in crate::config::EFFECTS {
         slider(cv, w, p, c, sl, hover);
     }
@@ -616,22 +892,34 @@ fn menus_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, hover
         return;
     };
     let look = me.look;
-    cv.rect((x, 64.0, cw, 42.0), 14.0, p.card);
+    cv.card((x, 64.0, cw, 42.0), p);
     for (next, label, bx) in [(false, "‹", x + 8.0), (true, "›", x + cw - 48.0)] {
         button(cv, (bx, 70.0, 40.0, 30.0), label, if hover == Some(Hit::Pick(next)) { p.over } else { p.seg }, p.main);
     }
     let title = cv.fit(&me.title(), 14.0, true, cw - 130.0);
     cv.text(&title, x + cw / 2.0, 85.0, 14.0, true, p.main, Align::Center);
 
-    caption(cv, w, p, 122.0, "ОТКРЫВАТЬ");
-    cv.rect((x, 130.0, cw, 42.0), 14.0, p.card);
-    segmented(cv, w, p, 136.0, &["Нажатием", "Наведением"], look.hover as usize, hover, |i| Hit::Open(i == 1));
-    caption(cv, w, p, 186.0, "СТИЛЬ");
-    cv.rect((x, 194.0, cw, 42.0), 14.0, p.card);
-    segmented(cv, w, p, 200.0, &group_ui::STYLES, me.style.min(3), hover, Hit::Style);
+    caption(cv, w, p, 118.0, "ОТКРЫВАТЬ");
+    cv.card((x, 124.0, cw, 36.0), p);
+    segmented(cv, w, p, 127.0, &["Нажатием", "Наведением"], look.hover as usize, hover, |i| Hit::Open(i == 1));
+    caption(cv, w, p, 172.0, "ПОЯВЛЕНИЕ");
+    cv.card((x, 178.0, cw, 36.0), p);
+    segmented(cv, w, p, 181.0, &group_ui::ANIMATIONS, look.anim as usize, hover, Hit::MenuAnim);
+    caption(cv, w, p, 226.0, "СТИЛЬ");
+    cv.card((x, 232.0, cw, 36.0), p);
+    segmented(cv, w, p, 235.0, &group_ui::STYLES, me.style.min(4), hover, Hit::Style);
 
+    let own_style = me.style == group_ui::OWN;
+    if !own_style {
+        cv.card((x, 278.0, cw, 106.0), p);
+        cv.text("У готовых стилей цвета постоянные", x + cw / 2.0, 318.0, 13.5, true, p.main, Align::Center);
+        cv.text("Выберите стиль «Свой», чтобы настроить свои цвета", x + cw / 2.0, 344.0, 12.5, false, p.dim, Align::Center);
+    }
     for (accent, name, value) in [(false, "ЦВЕТ ФОНА", look.bg), (true, "ЦВЕТ АКЦЕНТА", look.accent)] {
-        caption(cv, w, p, if accent { 312.0 } else { 248.0 }, name);
+        if !own_style {
+            break;
+        }
+        caption(cv, w, p, if accent { 340.0 } else { 284.0 }, name);
         let own = value.filter(|v| !PRESETS.contains(v));
         for i in 0..PRESETS.len() + 2 {
             let (sx, sy, sw, sh) = swatch(w, accent, i);
@@ -657,7 +945,7 @@ fn menus_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, hover
         }
     }
 
-    cv.rect((x, 370.0, cw, 76.0), 14.0, p.card);
+    cv.card((x, 392.0, cw, 68.0), p);
     for alpha in [false, true] {
         let (tx, ty, len) = look_track(w, alpha);
         let (min, max) = look_range(alpha);
@@ -667,7 +955,9 @@ fn menus_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, hover
         cv.text(if alpha { "Непрозрачность" } else { "Скругление углов" }, x + 20.0, ty, 13.5, false, p.main, Align::Left);
         cv.rect((tx, ty - 3.0, len, 6.0), 3.0, p.seg);
         cv.rect((tx, ty - 3.0, len * k, 6.0), 3.0, ACCENT);
+        cv.dot(tx + len * k, ty + 1.0, 10.0, [0, 0, 0, 55]);
         cv.rect((tx + len * k - 9.0, ty - 9.0, 18.0, 18.0), 9.0, WHITE);
+        cv.dot(tx + len * k, ty, 3.5, [ACCENT[0], ACCENT[1], ACCENT[2], 255]);
         let label = if set.is_none() && !alpha { "авто".into() } else { format!("{v:.0}%") };
         cv.text(&label, x + cw - 20.0, ty, 12.5, true, p.dim, Align::Right);
     }
@@ -692,7 +982,7 @@ fn menus_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, hover
     let lead = group_ui::Picture::Glyph(me.glyph().unwrap_or(23));
     let pm = group_ui::render(cv.s * k, c.round / 100.0, me.style, cv.fonts, &lead, &cells, (1.0, 1.0), 1.0, false, None, (false, false), &look);
     let left = ((x + (cw - full * k) / 2.0) * cv.s) as i32;
-    cv.pm.draw_pixmap(left, (466.0 * cv.s) as i32, pm.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    cv.pm.draw_pixmap(left, (468.0 * cv.s) as i32, pm.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
 
     for (hit, label, r) in [(Hit::ApplyAll, "Применить ко всем"), (Hit::ResetLook, "Сбросить")]
         .into_iter()
@@ -705,44 +995,43 @@ fn menus_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, hover
 
 fn behaviour_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, hover: Option<Hit>) {
     let (x, cw) = content_x(w);
-    caption(cv, w, p, 62.0, "ПРЯТАТЬ ПАНЕЛЬ");
-    cv.rect((x, 76.0, cw, 50.0), 14.0, p.card);
-    segmented(cv, w, p, 86.0, &["Никогда", "Полный экран", "Если перекрыта"], c.hide.min(2), hover, Hit::Hide);
+    caption(cv, w, p, 62.0, "ГЛАВНОЕ: КОГДА ПРЯТАТЬ ПАНЕЛЬ");
+    cv.card((x, 76.0, cw, 50.0), p);
+    segmented(cv, w, p, 86.0, &["Никогда", "Полный экран", "Любое окно"], c.hide.min(2), hover, Hit::Hide);
     let lines: &[&str] = match c.hide {
         0 => &["Панель всегда поверх всех окон."],
         1 => &["Панель исчезает, когда игра или видео", "открыты на весь экран."],
-        _ => &["Панель исчезает на полном экране и когда активное", "окно залезает под неё. Подведите курсор к её месту,", "и она появится (кроме полного экрана)."],
+        _ => &["Если любое окно хоть чуть-чуть залезает на панель, она", "прячется. Подведите курсор к её месту — и она появится", "(кроме полного экрана)."],
     };
     for (i, line) in lines.iter().enumerate() {
         cv.text(line, x + 4.0, 152.0 + i as f32 * 22.0, 12.5, false, p.dim, Align::Left);
     }
+    caption(cv, w, p, 240.0, "ЗНАЧОК В ТРЕЕ");
+    cv.card((x, 254.0, cw, 78.0), p);
+    cv.text("Возле часов: левый клик — спрятать или показать панель,", x + 16.0, 280.0, 12.5, false, p.main, Align::Left);
+    cv.text("правый — настройки, обновления и «Закрыть».", x + 16.0, 304.0, 12.5, false, p.main, Align::Left);
 }
 
 fn look_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, hover: Option<Hit>) {
     let (x, cw) = content_x(w);
-    for (title, y) in [("ТЕМА", 62.0), ("СТИЛЬ ПАНЕЛИ", 142.0), ("АНИМАЦИЯ", 224.0), ("ПАНЕЛЬ", 354.0)] {
+    for (title, y) in [("ТЕМА", 62.0), ("СТИЛЬ ПАНЕЛИ", 142.0), ("АНИМАЦИЯ ОТКРЫТИЯ", 224.0)] {
         caption(cv, w, p, y, title);
     }
-    for r in [(x, 76.0, cw, 50.0), (x, 156.0, cw, 50.0), (x, 238.0, cw, 96.0), (x, 368.0, cw, 218.0), (x, 598.0, cw, 46.0)] {
-        cv.rect(r, 14.0, p.card);
+    for r in [(x, 76.0, cw, 50.0), (x, 156.0, cw, 50.0), (x, 238.0, cw, 128.0), (x, 404.0, cw, 210.0)] {
+        cv.card(r, p);
     }
     let theme = THEMES.iter().position(|t| *t == c.theme).unwrap_or(2);
     let anim = ANIMS.iter().position(|a| *a == c.anim).unwrap_or(0);
+    caption(cv, w, p, 390.0, "ПАНЕЛЬ");
     segmented(cv, w, p, 86.0, &["Тёмная", "Светлая", "Как в системе"], theme, hover, Hit::Theme);
     segmented(cv, w, p, 166.0, &["Капсула", "У края экрана"], c.dock as usize, hover, Hit::Dock);
     segmented(cv, w, p, 248.0, &["Плавная", "Пружина", "Каскад", "Нет"], anim, hover, Hit::Anim);
+    segmented(cv, w, p, 284.0, &["Отскок", "Желе", "Сбоку"], anim.checked_sub(4).unwrap_or(9), hover, |i| Hit::Anim(i + 4));
 
     for sl in crate::config::LOOK {
         slider(cv, w, p, c, sl, hover);
     }
 
-    if hover == Some(Hit::Spin) {
-        cv.rect((x, 598.0, cw, 46.0), 14.0, p.over);
-    }
-    cv.text("Звезда крутится при открытии", x + 16.0, 621.0, 13.5, false, p.main, Align::Left);
-    let sx = x + cw - 58.0;
-    cv.rect((sx, 610.0, 42.0, 22.0), 11.0, if c.spin { ACCENT } else { p.line });
-    cv.dot(sx + if c.spin { 31.0 } else { 11.0 }, 621.0, 8.5, [255, 255, 255, 255]);
     cv.text("Изменения применяются сразу", x + cw / 2.0, 662.0, 12.0, false, p.dim, Align::Center);
 }
 
@@ -803,7 +1092,7 @@ fn list_view(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, image
         let Some(me) = st.items.get(g) else { return };
         button(cv, (x, 52.0, 90.0, 30.0), "‹ Назад", if hover == Some(Hit::Back) { p.over } else { p.card }, p.main);
         cv.text("Мини-группа", x + cw, 67.0, 13.0, false, p.dim, Align::Right);
-        cv.rect((x, 90.0, cw, 50.0), 14.0, p.card);
+        cv.card((x, 90.0, cw, 50.0), p);
         cv.rect((x + 10.0, 95.0, 40.0, 40.0), 20.0, ACCENT);
         let lead = me.glyph().unwrap_or(23);
         match images.last().and_then(|i| i.as_ref()) {
@@ -819,7 +1108,7 @@ fn list_view(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, image
         cv.text("имя и значок — клик", x + cw - 14.0, 115.0, 11.0, false, p.dim, Align::Right);
 
         caption(cv, w, p, 164.0, "ЦВЕТ МЕНЮ");
-        cv.rect((x, 178.0, cw, 50.0), 14.0, p.card);
+        cv.card((x, 178.0, cw, 50.0), p);
         segmented(cv, w, p, 188.0, &STYLES, me.style, hover, Hit::Style);
         if !me.path.is_empty() {
             source_card(cv, w, p, hover);
@@ -832,7 +1121,7 @@ fn list_view(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, image
         cv.text(&format!("{} из {MAX_ITEMS}", items.len()), x + cw - 4.0, 62.0, 11.0, false, p.dim, Align::Right);
     }
 
-    cv.rect((x, top - 6.0, cw, visible as f32 * ROW + 12.0), 14.0, p.card);
+    cv.card((x, top - 6.0, cw, visible as f32 * ROW + 12.0), p);
     if items.is_empty() {
         cv.text("Пока пусто — добавьте что-нибудь кнопками ниже", x + cw / 2.0, top + 70.0, 13.0, false, p.dim, Align::Center);
     }
@@ -898,7 +1187,7 @@ fn list_view(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, image
             }
         }
         caption(cv, w, p, 504.0, "КАК ОТКРЫВАТЬ ПАПКИ");
-        cv.rect((x, 512.0, cw, 50.0), 14.0, p.card);
+        cv.card((x, 512.0, cw, 50.0), p);
         segmented(cv, w, p, 522.0, &["В проводнике", "В приложении"], c.in_app as usize, hover, Hit::Mode);
     }
 }
@@ -907,7 +1196,7 @@ fn list_view(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, image
 fn source_card(cv: &mut Canvas, w: f32, p: &Palette, hover: Option<Hit>) {
     let (x, cw) = content_x(w);
     caption(cv, w, p, 258.0, "ИГРЫ STEAM");
-    cv.rect((x, 272.0, cw, 100.0), 14.0, p.card);
+    cv.card((x, 272.0, cw, 100.0), p);
     let lines = ["Установленные игры берутся из Steam сами.", "Колесо мыши листает список,", "правый клик по игре — скрыть или поднять в начало."];
     for (i, line) in lines.iter().enumerate() {
         cv.text(line, x + 16.0, 294.0 + i as f32 * 22.0, 12.5, false, p.main, Align::Left);
@@ -921,7 +1210,7 @@ fn picker(cv: &mut Canvas, w: f32, p: &Palette, scroll: usize, hover: Option<Hit
     let (x, cw) = content_x(w);
     button(cv, (x, 56.0, 90.0, 30.0), "‹ Назад", if hover == Some(Hit::Back) { p.over } else { p.card }, p.main);
     cv.text("Выберите значок", x + cw, 71.0, 13.0, false, p.dim, Align::Right);
-    cv.rect((x, 118.0, cw, 284.0), 14.0, p.card);
+    cv.card((x, 118.0, cw, 284.0), p);
     let first = scroll * PICK_COLS;
     for i in first..glyphs::count().min(first + PICK_COLS * PICK_ROWS) {
         let r = glyph_cell(w, i - first);

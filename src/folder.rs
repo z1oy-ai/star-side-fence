@@ -86,6 +86,10 @@ unsafe fn show(dir: PathBuf, keep_scroll: bool) {
     InvalidateRect(current(), null(), 0);
 }
 
+pub fn is_open() -> bool {
+    !current().is_null()
+}
+
 pub unsafe fn close() {
     let hwnd = current();
     if !hwnd.is_null() {

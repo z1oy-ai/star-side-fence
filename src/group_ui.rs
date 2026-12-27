@@ -10,7 +10,9 @@ pub const PAD: f32 = 16.0;
 pub const H: f32 = 84.0;
 const LEAD: f32 = 84.0;
 pub const CELL: f32 = 70.0;
-pub const STYLES: [&str; 4] = ["Белый", "Красный", "Тёмный", "Стекло"];
+pub const STYLES: [&str; 5] = ["Белый", "Красный", "Тёмный", "Стекло", "Свой"];
+pub const OWN: usize = 4; // только здесь меняются цвета
+pub const ANIMATIONS: [&str; 5] = ["Выезд", "Пружина", "Проявление", "Всплытие", "Без"];
 pub const VISIBLE: usize = 8; // ячеек видно сразу, дальше — колесо мыши
 const RED: [u8; 3] = [204, 22, 48];
 
@@ -86,12 +88,25 @@ pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, c
         },
         _ => ([253, 252, 253], [46, 44, 50], RED),
     };
-    let ink = look.bg.map_or(ink, contrast);
-    let bg = look.bg.unwrap_or(bg);
-    let accent = look.accent.unwrap_or(if look.bg.is_some() && style != 0 && style != 2 { ink } else { accent });
+    // свои цвета — только в стиле «Свой», остальные стили всегда одинаковые
+    let own_bg = (style == OWN).then(|| look.bg.unwrap_or([34, 32, 44]));
+    let own_accent = (style == OWN).then(|| look.accent.unwrap_or([108, 99, 232]));
+    let ink = own_bg.map_or(ink, contrast);
+    let bg = own_bg.unwrap_or(bg);
+    let accent = own_accent.unwrap_or(accent);
     // пилюля «выезжает» из своей кнопки
-    let e = 1.0 - (1.0 - open.clamp(0.0, 1.0)).powi(3);
-    let w = H + (full - H) * e;
+    let t = open.clamp(0.0, 1.0);
+    let smooth = 1.0 - (1.0 - t).powi(3);
+    let e = match look.anim {
+        0 => smooth,
+        1 => {
+            let x = t - 1.0;
+            1.0 + 2.4 * x.powi(3) + 1.4 * x.powi(2)
+        }
+        _ => 1.0,
+    };
+    // при перелёте пружины пилюля не выходит за окно
+    let w = (H + (full - H) * e).min(full + PAD - 2.0);
     let x0 = if from_right { PAD + full - w } else { PAD };
     let radius = (H / 2.0 * round).max(0.5);
     for n in (1..=12).rev() {
@@ -103,20 +118,17 @@ pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, c
         Some((g, back)) if style == 3 => {
             let px = body.clone().transform(ts).unwrap();
             glass::paint(&mut cv.pm, &px, back, g, s);
-            if let Some(c) = look.bg {
-                fill(&mut cv.pm, &body, &solid(c[0], c[1], c[2], 130), ts);
-            }
         }
         _ => fill(&mut cv.pm, &body, &solid(bg[0], bg[1], bg[2], 255), ts),
     }
 
     let visible = |from: f32, to: f32| from >= x0 - 1.0 && to <= x0 + w + 1.0;
     let (pos, power) = glow;
-    if power > 0.01 && e >= 1.0 {
+    if power > 0.01 && e >= 0.99 {
         let x = cell_x(pos);
         match style {
             // белая и красная: плитка под пунктом
-            0 => {
+            0 | OWN => {
                 fill(&mut cv.pm, &rrect(x + 4.0, PAD + 8.0, CELL - 8.0, H - 16.0, (radius - 8.0).clamp(3.0, 24.0)), &solid(accent[0], accent[1], accent[2], (30.0 * power) as u8), ts);
             }
             1 => {
@@ -151,7 +163,7 @@ pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, c
         3 => ([255, 255, 255], [40, 38, 52]),
         _ => (RED, [255, 255, 255]),
     };
-    let (disc, mark) = look.accent.map_or((disc, mark), |a| (a, contrast(a)));
+    let (disc, mark) = own_accent.map_or((disc, mark), |a| (a, contrast(a)));
     // кнопка отстоит от края на 12, значит и радиус у неё на 12 меньше
     let lead_r = (radius - 12.0).clamp(3.0, 30.0);
     fill(&mut cv.pm, &rrect(cx - 31.0, cy - 29.0, 62.0, 62.0, lead_r), &solid(0, 0, 0, 40), ts);
@@ -178,6 +190,16 @@ pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, c
         if more.1 {
             cv.text("›", PAD + full - 8.0, PAD + H / 2.0, 18.0, true, ink, Align::Center);
         }
+    }
+    // проявление и всплытие действуют на всю картинку
+    if look.anim == 3 && smooth < 1.0 {
+        let mut moved = Pixmap::new(cv.pm.width(), cv.pm.height()).unwrap();
+        let dy = ((1.0 - smooth) * 14.0 * s) as i32;
+        moved.draw_pixmap(0, dy, cv.pm.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        cv.pm = moved;
+    }
+    if matches!(look.anim, 2 | 3) && smooth < 1.0 {
+        cv.pm.data_mut().iter_mut().for_each(|v| *v = (*v as f32 * smooth) as u8);
     }
     if let Some(o) = look.opacity.filter(|&o| o < 100) {
         let k = o as u32;

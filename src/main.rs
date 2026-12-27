@@ -29,6 +29,8 @@ mod shell;
 #[cfg(windows)]
 mod tip;
 #[cfg(windows)]
+mod tray;
+#[cfg(windows)]
 mod win;
 
 #[cfg(windows)]
@@ -51,7 +53,7 @@ fn main() {
             hover[i] = 1.0;
         }
         let faces: Vec<draw::Face> = (0..5).map(draw::Face::Glyph).collect();
-        draw::render(S, &draw::Frame { glass: None, drop: None, round: 1.0, dock: None, faces: &faces, t, anim, dark, spin: true, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None })
+        draw::render(S, &draw::Frame { glass: None, drop: None, round: 1.0, dock: None, faces: &faces, t, anim, dark, star_anim: 1, star_idle: 0, phase: 0.0, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None })
     };
     let canvas = |w: u32, h: u32| {
         let mut bg = Pixmap::new(w, h).unwrap();
@@ -122,7 +124,7 @@ fn main() {
     list.push(items::Item::new(items::Kind::Folder, "D:\\Игры"));
 
     let shot = |name: &str, dark: bool, tab: usize, view: ui::View, hv: Option<ui::Hit>| {
-        let st = ui::State { tab, view, scroll: 0, items: &list, editing: None, drag: None, picked: 0 };
+        let st = ui::State { tab, view, scroll: 0, items: &list, editing: None, drag: None, picked: 0, colour: None, star: "", appear: 1.0 };
         ui::render(ui::W, ui::H, 1.25, dark, &cfg, &st, &[], hv, &fonts).save_png(format!("docs/{name}.png")).unwrap();
     };
     shot("settings-dark", true, 0, ui::View::Main, Some(ui::Hit::Close));
@@ -130,6 +132,17 @@ fn main() {
     shot("settings-buttons", true, 1, ui::View::Main, Some(ui::Hit::Edit(4)));
     shot("settings-group", false, 1, ui::View::Group(4), None);
     shot("settings-menus", true, 3, ui::View::Main, None);
+    shot("settings-star", true, 5, ui::View::Main, None);
+    {
+        let mut own = list.clone();
+        own[4].style = group_ui::OWN;
+        own[4].look.bg = Some([28, 40, 70]);
+        own[4].look.accent = Some([240, 150, 40]);
+        for (name, colour, dark) in [("settings-own", None, false), ("settings-colour", Some((true, ui::rgb_to_hsv([240, 150, 40]))), true)] {
+            let st = ui::State { tab: 3, view: ui::View::Main, scroll: 0, items: &own, editing: None, drag: None, picked: 0, colour, star: "", appear: 1.0 };
+            ui::render(ui::W, ui::H, 1.25, dark, &cfg, &st, &[], None, &fonts).save_png(format!("docs/{name}.png")).unwrap();
+        }
+    }
     shot("settings-icons", true, 1, ui::View::Picker((None, 4)), Some(ui::Hit::Glyph(6)));
 
     // три цвета мини-группы
@@ -174,7 +187,7 @@ fn main() {
         hover[2] = 1.0;
         let (_, cy) = draw::center(2, 74.0);
         let drop = draw::Drop { x: draw::PAD + draw::W / 2.0, y: cy + 8.0, stretch: 12.0, alpha: 1.0 };
-        let f = draw::Frame { glass: Some((g, &back)), drop: Some(drop), round: 1.0, dock: None, faces: &faces, t: 1.0, anim: Anim::Smooth, dark: true, spin: true, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None };
+        let f = draw::Frame { glass: Some((g, &back)), drop: Some(drop), round: 1.0, dock: None, faces: &faces, t: 1.0, anim: Anim::Smooth, dark: true, star_anim: 1, star_idle: 0, phase: 0.0, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None };
         shot.draw_pixmap(x, y, draw::render(1.5, &f).as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
     shot.save_png("docs/glass.png").unwrap();
@@ -194,7 +207,7 @@ fn main() {
     for (side, dark, round, x) in shots {
         let mut hover = [0.0; draw::MAX];
         hover[2] = 1.0;
-        let f = draw::Frame { glass: None, drop: None, round, dock: side, faces: &faces, t: 1.0, anim: Anim::Smooth, dark, spin: true, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None };
+        let f = draw::Frame { glass: None, drop: None, round, dock: side, faces: &faces, t: 1.0, anim: Anim::Smooth, dark, star_anim: 1, star_idle: 0, phase: 0.0, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None };
         dock.draw_pixmap(x, 20, draw::render(1.5, &f).as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
     let tip = group_ui::tooltip(1.5, &fonts, true, "Discord", true);
@@ -212,7 +225,7 @@ fn main() {
 fn shot_fx(list: &[items::Item], fonts: &ui::Fonts) {
     let cfg = config::Config { glass: 2, ..Default::default() };
     for (name, tab, view) in [("settings-glass", 2, ui::View::Main), ("settings-behaviour", 4, ui::View::Main)] {
-        let st = ui::State { tab, view, scroll: 0, items: list, editing: None, drag: None, picked: 0 };
+        let st = ui::State { tab, view, scroll: 0, items: list, editing: None, drag: None, picked: 0, colour: None, star: "", appear: 1.0 };
         ui::render(ui::W, ui::H, 1.25, true, &cfg, &st, &[], None, fonts).save_png(format!("docs/{name}.png")).unwrap();
     }
 }
