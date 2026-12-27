@@ -2,7 +2,7 @@ use crate::config::{Anim, Config, Theme};
 use crate::items::{self, Item, Kind};
 use crate::ui::View;
 use crate::glass::Glass;
-use crate::{actions, discord, sources};
+use crate::{actions, discord, sources, update};
 use crate::{draw, folder, group, settings, shell, tip};
 use std::rc::Rc;
 use std::cell::{Cell, RefCell};
@@ -23,6 +23,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const TIMER: usize = 1;
 const TIMER_FX: usize = 2; // прилипание, капля и «живое» стекло
 const TIMER_HOVER: usize = 3; // задержка перед открытием наведением
+const TIMER_UPDATE: usize = 4;
+const WM_UPDATE: u32 = WM_APP + 2;
 const WM_LISTS: u32 = WM_APP + 1; // обновились списки Discord/Steam
 const BASE_SIZE: f32 = 0.75; // «100%» на ползунке
 
@@ -198,6 +200,14 @@ pub fn notify() {
 }
 
 static NOTIFY: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Из потока обновления: есть новости.
+pub fn notify_update() {
+    let hwnd = NOTIFY.load(std::sync::atomic::Ordering::SeqCst) as HWND;
+    if !hwnd.is_null() {
+        discord::post(hwnd, WM_UPDATE);
+    }
+}
 
 pub fn loaded() -> Rc<Vec<Loaded>> {
     if let Some(v) = ITEMS.with_borrow(|v| v.clone()) {
@@ -742,7 +752,7 @@ unsafe fn star_menu(hwnd: HWND) {
     if loaded().len() < items::MAX_ITEMS {
         list.extend([(2, "Новая мини-группа"), (3, "Добавить папку"), (4, "Добавить программу или файл")]);
     }
-    list.push((5, "Закрыть"));
+    list.extend([(6, "Проверить обновления"), (5, "Закрыть")]);
     match popup(hwnd, &list) {
         1 => settings::open(),
         2 => {
@@ -765,6 +775,7 @@ unsafe fn star_menu(hwnd: HWND) {
         5 => {
             DestroyWindow(hwnd);
         }
+        6 => update::check(true),
         _ => {}
     }
 }
@@ -946,6 +957,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             effects(hwnd);
             0
         }
+        WM_TIMER if wp == TIMER_UPDATE => {
+            // первый раз — вскоре после запуска, дальше раз в 6 часов
+            SetTimer(hwnd, TIMER_UPDATE, 6 * 60 * 60 * 1000, None);
+            update::check(false);
+            0
+        }
+        WM_UPDATE => {
+            update::handle(hwnd);
+            0
+        }
         WM_LISTS => {
             reload();
             0
@@ -1067,6 +1088,7 @@ pub fn run() {
         NOTIFY.store(hwnd as isize, std::sync::atomic::Ordering::SeqCst);
         DragAcceptFiles(hwnd, 1);
         SetTimer(hwnd, TIMER_FX, 25, None);
+        SetTimer(hwnd, TIMER_UPDATE, 8000, None);
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 
         let mut msg: MSG = std::mem::zeroed();

@@ -72,6 +72,7 @@ pub enum Hit {
     LookSlider(bool),    // непрозрачность?
     ApplyAll,
     ResetLook,
+    Update,
     NewGroup,
     AddFolder,
     AddFile,
@@ -218,6 +219,7 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
         (Hit::Tab(3), (14.0, 132.0, SIDE - 28.0, 32.0)),
         (Hit::Tab(1), (14.0, 170.0, SIDE - 28.0, 32.0)),
         (Hit::Reset, (14.0, H - 52.0, SIDE - 28.0, 32.0)),
+        (Hit::Update, (14.0, H - 88.0, SIDE - 28.0, 32.0)),
     ];
     let (x, cw) = content_x(w);
     if st.tab == 0 {
@@ -457,6 +459,10 @@ pub fn render(w: f32, h: f32, s: f32, dark: bool, c: &Config, st: &State, images
         }
         cv.text(name, 28.0, y + 16.0, 13.5, on, if on { WHITE } else { p.main }, Align::Left);
     }
+    if hover == Some(Hit::Update) {
+        cv.rect((14.0, H - 88.0, SIDE - 28.0, 32.0), 8.0, p.over);
+    }
+    cv.text(concat!("Обновления · ", env!("CARGO_PKG_VERSION")), 24.0, H - 72.0, 12.0, false, p.dim, Align::Left);
     if hover == Some(Hit::Reset) {
         cv.rect((14.0, H - 52.0, SIDE - 28.0, 32.0), 8.0, p.over);
     }

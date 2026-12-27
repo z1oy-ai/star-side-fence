@@ -5,6 +5,9 @@ mod config;
 mod actions;
 mod draw;
 mod glass;
+#[cfg(not(windows))]
+mod appicon;
+mod update;
 mod pack;
 mod sources;
 mod folder_ui;
@@ -176,6 +179,8 @@ fn main() {
     shot.save_png("docs/glass.png").unwrap();
     shot_fx(&list, &fonts);
     icon_sheet();
+    std::fs::write("assets/app.ico", appicon::ico()).unwrap();
+    appicon::draw(256).save_png("docs/app-icon.png").unwrap();
 
     // панель у края экрана: тёмная и светлая, со скруглением и без
     let faces: Vec<draw::Face> = (0..5).map(draw::Face::Glyph).collect();

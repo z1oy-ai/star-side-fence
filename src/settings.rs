@@ -136,6 +136,7 @@ pub unsafe fn open() {
     wc.hInstance = instance;
     wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
     wc.lpszClassName = class.as_ptr();
+    wc.hIcon = LoadIconW(instance, std::ptr::without_provenance(1)); // значок из assets/app.rc
     RegisterClassW(&wc); // повторная регистрация просто не сработает
 
     let title = wide("Настройки");
@@ -416,6 +417,7 @@ unsafe fn click(hwnd: HWND, hit: Hit) {
                 change_item((None, g), |i| i.style = n);
             }
         }
+        Hit::Update => crate::update::check(true),
         Hit::Pick(next) => {
             let count = with_state(|st| ui::groups(st).0.len()).max(1);
             let now = PICKED.get().min(count - 1);

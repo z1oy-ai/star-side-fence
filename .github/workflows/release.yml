@@ -5,7 +5,7 @@ name: Release
 on:
   push:
     branches: [main]
-    paths: ["src/**", "Cargo.toml", "Cargo.lock", ".github/workflows/release.yml"]
+    paths: ["src/**", "assets/**", "installer/**", "build.rs", "Cargo.toml", "Cargo.lock", ".github/workflows/release.yml"]
   workflow_dispatch:
 
 permissions:
@@ -22,6 +22,15 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --version=6.4.3 -y --no-progress }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          & $iscc "/DVersion=$version" installer\setup.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
       - name: Publish release
         shell: bash
         env:
@@ -33,7 +42,7 @@ jobs:
             exit 0
           fi
           cp target/release/star-side-fence.exe StarSideFence.exe
-          gh release create "$version" StarSideFence.exe \
+          gh release create "$version" dist/StarSideFence-Setup.exe StarSideFence.exe \
             --target "$GITHUB_SHA" \
             --title "Star Side Fence $version" \
             --notes-file docs/release-notes.md

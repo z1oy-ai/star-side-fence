@@ -143,7 +143,7 @@ fetch('/token',{method:'POST',body:h}).then(r=>{document.getElementById('m').tex
 }
 
 /// HTTPS GET. Сертификат сервера проверяет сама Windows.
-unsafe fn get(host: &str, path: &str, headers: &str) -> Option<Vec<u8>> {
+pub unsafe fn get(host: &str, path: &str, headers: &str) -> Option<Vec<u8>> {
     let agent = wide("StarSideFence (https://github.com/z1oy-ai/star-side-fence, 0.7)");
     let session = WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0);
     if session.is_null() {
@@ -175,7 +175,7 @@ unsafe fn get(host: &str, path: &str, headers: &str) -> Option<Vec<u8>> {
                     break;
                 }
                 body.extend_from_slice(&buf[..read as usize]);
-                if body.len() > 4 << 20 {
+                if body.len() > 64 << 20 {
                     break;
                 }
             }
