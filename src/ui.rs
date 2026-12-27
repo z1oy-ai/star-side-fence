@@ -3,7 +3,8 @@ use crate::config::{Config, Slider, ANIMS, THEMES};
 use crate::actions::ACTIONS;
 use crate::draw::{circle, fill, rrect, solid, stroke};
 use crate::glass::{self, Glass, MATERIALS};
-use crate::glyphs::{line_icon, GLYPHS};
+use crate::group_ui;
+use crate::glyphs::{self, line_icon};
 use crate::group_ui::STYLES;
 use crate::items::{Item, Kind, MAX_GROUP, MAX_ITEMS};
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
@@ -42,6 +43,8 @@ pub struct State<'a> {
     pub drag: Option<(usize, usize)>,
     /// Что сейчас с подключением Discord.
     pub status: &'a str,
+    /// Какая по счёту мини-группа выбрана на вкладке «Мини-группы».
+    pub picked: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -63,6 +66,12 @@ pub enum Hit {
     PasteId,
     Connect,
     Unhide,
+    Pick(bool), // соседняя группа
+    Open(bool), // наведением?
+    Swatch(bool, usize), // (акцент?, номер: 0 авто, последний — свой)
+    LookSlider(bool),    // непрозрачность?
+    ApplyAll,
+    ResetLook,
     NewGroup,
     AddFolder,
     AddFile,
@@ -142,6 +151,9 @@ fn list<'a>(st: &State<'a>) -> (&'a [Item], Option<usize>) {
 
 /// Сколько строк можно прокрутить.
 pub fn max_scroll(st: &State) -> usize {
+    if let View::Picker(_) = st.view {
+        return glyphs::count().div_ceil(PICK_COLS).saturating_sub(PICK_ROWS);
+    }
     list(st).0.len().saturating_sub(list_area(st.view).1)
 }
 
@@ -152,10 +164,47 @@ pub fn drop_row(st: &State, py: f32) -> usize {
     (st.scroll + row).min(list(st).0.len().saturating_sub(1))
 }
 
+pub const PRESETS: [[u8; 3]; 9] = [
+    [250, 250, 252], [28, 28, 32], [204, 22, 48], [108, 99, 232], [40, 120, 230],
+    [20, 160, 150], [60, 160, 80], [240, 150, 40], [225, 80, 150],
+];
+const PICK_COLS: usize = 8;
+const PICK_ROWS: usize = 5;
+
+/// Номера кнопок-групп на панели и та, что выбрана.
+pub fn groups(st: &State) -> (Vec<usize>, Option<usize>) {
+    let all: Vec<usize> = (0..st.items.len()).filter(|&i| st.items[i].kind == Kind::Group).collect();
+    let chosen = all.get(st.picked.min(all.len().saturating_sub(1))).copied();
+    (all, chosen)
+}
+
+fn look_track(w: f32, alpha: bool) -> (f32, f32, f32) {
+    let (x, cw) = content_x(w);
+    (x + 190.0, if alpha { 426.0 } else { 390.0 }, cw - 280.0)
+}
+
+fn look_range(alpha: bool) -> (f32, f32) {
+    if alpha { (30.0, 100.0) } else { (0.0, 100.0) }
+}
+
+/// Значение ползунка оформления по положению курсора, шаг 5.
+pub fn look_value(w: f32, alpha: bool, px: f32) -> u8 {
+    let (tx, _, len) = look_track(w, alpha);
+    let (min, max) = look_range(alpha);
+    let v = min + ((px - tx) / len).clamp(0.0, 1.0) * (max - min);
+    ((v / 5.0).round() * 5.0) as u8
+}
+
+fn swatch(w: f32, accent: bool, i: usize) -> R {
+    let (x, cw) = content_x(w);
+    let each = cw / (PRESETS.len() + 2) as f32;
+    (x + i as f32 * each + (each - 28.0) / 2.0, if accent { 328.0 } else { 262.0 }, 28.0, 28.0)
+}
+
 fn glyph_cell(w: f32, i: usize) -> R {
     let (x, cw) = content_x(w);
-    let each = (cw - 24.0) / 6.0;
-    (x + 12.0 + (i % 6) as f32 * each + 4.0, 130.0 + (i / 6) as f32 * 68.0, each - 8.0, 60.0)
+    let each = (cw - 24.0) / PICK_COLS as f32;
+    (x + 12.0 + (i % PICK_COLS) as f32 * each + 3.0, 128.0 + (i / PICK_COLS) as f32 * 54.0, each - 6.0, 48.0)
 }
 
 /// Все активные области окна. Та, что раньше в списке, важнее.
@@ -166,7 +215,8 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
         (Hit::Maximize, (52.0, 12.0, 20.0, 20.0)),
         (Hit::Tab(0), (14.0, 56.0, SIDE - 28.0, 32.0)),
         (Hit::Tab(2), (14.0, 94.0, SIDE - 28.0, 32.0)),
-        (Hit::Tab(1), (14.0, 132.0, SIDE - 28.0, 32.0)),
+        (Hit::Tab(3), (14.0, 132.0, SIDE - 28.0, 32.0)),
+        (Hit::Tab(1), (14.0, 170.0, SIDE - 28.0, 32.0)),
         (Hit::Reset, (14.0, H - 52.0, SIDE - 28.0, 32.0)),
     ];
     let (x, cw) = content_x(w);
@@ -189,9 +239,33 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
         }
         return v;
     }
+    if st.tab == 3 {
+        if groups(st).1.is_none() {
+            v.extend(buttons(w, 180.0, 1).map(|r| (Hit::NewGroup, r)));
+            return v;
+        }
+        let (x, cw) = content_x(w);
+        v.push((Hit::Pick(false), (x + 8.0, 70.0, 40.0, 30.0)));
+        v.push((Hit::Pick(true), (x + cw - 48.0, 70.0, 40.0, 30.0)));
+        v.extend(segments(w, 136.0, 2).enumerate().map(|(i, r)| (Hit::Open(i == 1), r)));
+        v.extend(segments(w, 200.0, 4).enumerate().map(|(i, r)| (Hit::Style(i), r)));
+        for accent in [false, true] {
+            v.extend((0..PRESETS.len() + 2).map(|i| (Hit::Swatch(accent, i), swatch(w, accent, i))));
+        }
+        for alpha in [false, true] {
+            let (tx, ty, len) = look_track(w, alpha);
+            v.push((Hit::LookSlider(alpha), (tx - 10.0, ty - 14.0, len + 20.0, 28.0)));
+        }
+        let mut low = buttons(w, 624.0, 2);
+        v.extend(low.next().map(|r| (Hit::ApplyAll, r)));
+        v.extend(low.next().map(|r| (Hit::ResetLook, r)));
+        return v;
+    }
     if let View::Picker(_) = st.view {
         v.push((Hit::Back, (x, 56.0, 90.0, 30.0)));
-        v.extend((0..GLYPHS.len()).map(|i| (Hit::Glyph(i), glyph_cell(w, i))));
+        let first = st.scroll * PICK_COLS;
+        let shown = first..glyphs::count().min(first + PICK_COLS * PICK_ROWS);
+        v.extend(shown.map(|i| (Hit::Glyph(i), glyph_cell(w, i - first))));
         let mut b = buttons(w, 420.0, 2);
         v.extend(b.next().map(|r| (Hit::IconFile, r)));
         v.extend(b.next().map(|r| (Hit::IconDefault, r)));
@@ -376,7 +450,7 @@ pub fn render(w: f32, h: f32, s: f32, dark: bool, c: &Config, st: &State, images
     cv.rect((0.0, 0.0, SIDE, h), 0.0, p.side);
     title_bar(&mut cv, w, &p, hover);
 
-    for (i, name, y) in [(0, "Оформление", 56.0), (2, "Стекло", 94.0), (1, "Кнопки", 132.0)] {
+    for (i, name, y) in [(0, "Оформление", 56.0), (2, "Стекло", 94.0), (3, "Мини-группы", 132.0), (1, "Кнопки", 170.0)] {
         let on = i == st.tab;
         if on || hover == Some(Hit::Tab(i)) {
             cv.rect((14.0, y, SIDE - 28.0, 32.0), 8.0, if on { ACCENT } else { p.over });
@@ -391,7 +465,8 @@ pub fn render(w: f32, h: f32, s: f32, dark: bool, c: &Config, st: &State, images
     match (st.tab, st.view) {
         (0, _) => look_tab(&mut cv, w, &p, c, hover),
         (2, _) => glass_tab(&mut cv, w, &p, c, dark, hover),
-        (_, View::Picker(_)) => picker(&mut cv, w, &p, hover),
+        (3, _) => menus_tab(&mut cv, w, &p, c, st, hover),
+        (_, View::Picker(_)) => picker(&mut cv, w, &p, st.scroll, hover),
         _ => list_view(&mut cv, w, &p, c, st, images, hover),
     }
     cv.pm
@@ -529,6 +604,103 @@ fn glass_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, dark: bool, hover
     sample_glass(cv, x, 412.0, cw, c, dark);
     cv.text("Со стеклом панель не попадает на скриншоты и записи экрана —", x + cw / 2.0, 612.0, 12.0, false, p.dim, Align::Center);
     cv.text("так она видит, что под ней", x + cw / 2.0, 630.0, 12.0, false, p.dim, Align::Center);
+}
+
+fn menus_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, hover: Option<Hit>) {
+    let (x, cw) = content_x(w);
+    let Some(me) = groups(st).1.map(|i| &st.items[i]) else {
+        cv.text("Пока нет ни одной мини-группы", x + cw / 2.0, 140.0, 14.0, false, p.dim, Align::Center);
+        for r in buttons(w, 180.0, 1) {
+            button(cv, r, "+ Группа", ACCENT, WHITE);
+        }
+        return;
+    };
+    let look = me.look;
+    cv.rect((x, 64.0, cw, 42.0), 14.0, p.card);
+    for (next, label, bx) in [(false, "‹", x + 8.0), (true, "›", x + cw - 48.0)] {
+        button(cv, (bx, 70.0, 40.0, 30.0), label, if hover == Some(Hit::Pick(next)) { p.over } else { p.seg }, p.main);
+    }
+    let title = cv.fit(&me.title(), 14.0, true, cw - 130.0);
+    cv.text(&title, x + cw / 2.0, 85.0, 14.0, true, p.main, Align::Center);
+
+    caption(cv, w, p, 122.0, "ОТКРЫВАТЬ");
+    cv.rect((x, 130.0, cw, 42.0), 14.0, p.card);
+    segmented(cv, w, p, 136.0, &["Нажатием", "Наведением"], look.hover as usize, hover, |i| Hit::Open(i == 1));
+    caption(cv, w, p, 186.0, "СТИЛЬ");
+    cv.rect((x, 194.0, cw, 42.0), 14.0, p.card);
+    segmented(cv, w, p, 200.0, &group_ui::STYLES, me.style.min(3), hover, Hit::Style);
+
+    for (accent, name, value) in [(false, "ЦВЕТ ФОНА", look.bg), (true, "ЦВЕТ АКЦЕНТА", look.accent)] {
+        caption(cv, w, p, if accent { 312.0 } else { 248.0 }, name);
+        let own = value.filter(|v| !PRESETS.contains(v));
+        for i in 0..PRESETS.len() + 2 {
+            let (sx, sy, sw, sh) = swatch(w, accent, i);
+            let (cx, cy) = (sx + sw / 2.0, sy + sh / 2.0);
+            let last = i == PRESETS.len() + 1;
+            let colour = match i {
+                0 => None,
+                _ if last => own,
+                _ => Some(PRESETS[i - 1]),
+            };
+            let on = if i == 0 { value.is_none() } else if last { own.is_some() } else { value == colour };
+            if on || hover == Some(Hit::Swatch(accent, i)) {
+                cv.rect((sx - 3.0, sy - 3.0, sw + 6.0, sh + 6.0), 17.0, if on { ACCENT } else { p.over });
+            }
+            let face = colour.unwrap_or(p.seg);
+            cv.rect((sx - 1.0, sy - 1.0, sw + 2.0, sh + 2.0), 15.0, p.dim);
+            cv.rect((sx, sy, sw, sh), 14.0, face);
+            if i == 0 {
+                cv.text("А", cx, cy, 13.0, true, p.main, Align::Center);
+            } else if last && own.is_none() {
+                cv.text("+", cx, cy, 16.0, true, p.main, Align::Center);
+            }
+        }
+    }
+
+    cv.rect((x, 370.0, cw, 76.0), 14.0, p.card);
+    for alpha in [false, true] {
+        let (tx, ty, len) = look_track(w, alpha);
+        let (min, max) = look_range(alpha);
+        let set = if alpha { look.opacity } else { look.round };
+        let v = set.map_or(if alpha { 100.0 } else { c.round }, |v| v as f32);
+        let k = ((v - min) / (max - min)).clamp(0.0, 1.0);
+        cv.text(if alpha { "Непрозрачность" } else { "Скругление углов" }, x + 20.0, ty, 13.5, false, p.main, Align::Left);
+        cv.rect((tx, ty - 3.0, len, 6.0), 3.0, p.seg);
+        cv.rect((tx, ty - 3.0, len * k, 6.0), 3.0, ACCENT);
+        cv.rect((tx + len * k - 9.0, ty - 9.0, 18.0, 18.0), 9.0, WHITE);
+        let label = if set.is_none() && !alpha { "авто".into() } else { format!("{v:.0}%") };
+        cv.text(&label, x + cw - 20.0, ty, 12.5, true, p.dim, Align::Right);
+    }
+
+    // живой пример меню
+    let mut cells: Vec<group_ui::Cell> = me
+        .children
+        .iter()
+        .take(4)
+        .map(|i| group_ui::Cell {
+            picture: group_ui::Picture::Glyph(i.glyph().unwrap_or_else(|| default_glyph(i))),
+            label: i.title(),
+        })
+        .collect();
+    if cells.is_empty() {
+        cells = [("Первый", 3), ("Второй", 5), ("Третий", 9)]
+            .map(|(l, g)| group_ui::Cell { picture: group_ui::Picture::Glyph(g), label: l.into() })
+            .into();
+    }
+    let full = group_ui::width(cells.len()) + group_ui::PAD * 2.0;
+    let k = (cw / full).min(1.0);
+    let lead = group_ui::Picture::Glyph(me.glyph().unwrap_or(23));
+    let pm = group_ui::render(cv.s * k, c.round / 100.0, me.style, cv.fonts, &lead, &cells, (1.0, 1.0), 1.0, false, None, (false, false), &look);
+    let left = ((x + (cw - full * k) / 2.0) * cv.s) as i32;
+    cv.pm.draw_pixmap(left, (466.0 * cv.s) as i32, pm.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+
+    for (hit, label, r) in [(Hit::ApplyAll, "Применить ко всем"), (Hit::ResetLook, "Сбросить")]
+        .into_iter()
+        .zip(buttons(w, 624.0, 2))
+        .map(|((h, l), r)| (h, l, r))
+    {
+        button(cv, r, label, if hover == Some(hit) { p.over } else { p.card }, p.main);
+    }
 }
 
 fn look_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, hover: Option<Hit>) {
@@ -753,13 +925,14 @@ fn source_card(cv: &mut Canvas, w: f32, p: &Palette, me: &Item, status: &str, ho
     }
 }
 
-fn picker(cv: &mut Canvas, w: f32, p: &Palette, hover: Option<Hit>) {
+fn picker(cv: &mut Canvas, w: f32, p: &Palette, scroll: usize, hover: Option<Hit>) {
     let (x, cw) = content_x(w);
     button(cv, (x, 56.0, 90.0, 30.0), "‹ Назад", if hover == Some(Hit::Back) { p.over } else { p.card }, p.main);
     cv.text("Выберите значок", x + cw, 71.0, 13.0, false, p.dim, Align::Right);
     cv.rect((x, 118.0, cw, 284.0), 14.0, p.card);
-    for i in 0..GLYPHS.len() {
-        let r = glyph_cell(w, i);
+    let first = scroll * PICK_COLS;
+    for i in first..glyphs::count().min(first + PICK_COLS * PICK_ROWS) {
+        let r = glyph_cell(w, i - first);
         let on = hover == Some(Hit::Glyph(i));
         cv.rect(r, 12.0, if on { ACCENT } else { p.seg });
         cv.line_icon(i, r.0 + r.2 / 2.0, r.1 + r.3 / 2.0, 28.0, if on { WHITE } else { p.main });
@@ -768,4 +941,6 @@ fn picker(cv: &mut Canvas, w: f32, p: &Palette, hover: Option<Hit>) {
     for ((hit, label), r) in labels.into_iter().zip(buttons(w, 420.0, 2)) {
         button(cv, r, label, if hover == Some(hit) { p.over } else { p.card }, p.main);
     }
+    let (x, cw) = content_x(w);
+    cv.text("Колесо мыши — ещё значки", x + cw / 2.0, 478.0, 12.0, false, p.dim, Align::Center);
 }

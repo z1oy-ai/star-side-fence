@@ -26,12 +26,15 @@ struct State {
     tick: Instant,
     scroll: usize,
     back: Option<tiny_skia::Pixmap>, // снимок под окном для «стекла»
+    anchor: RECT,
+    away: Option<Instant>, // курсор ушёл
 }
 
 thread_local! {
     static WINDOW: Slot<isize> = const { Slot::new(0) };
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static CLOSED: Slot<Option<(u32, usize)>> = const { Slot::new(None) };
+    static MENU: Slot<bool> = const { Slot::new(false) }; // открыто контекстное меню
 }
 
 fn current() -> HWND {
@@ -53,6 +56,19 @@ pub unsafe fn toggle(index: usize, anchor: RECT) {
         CLOSED.set(None);
         return;
     }
+    show(index, anchor, false);
+}
+
+/// Открытие наведением: без захвата фокуса, закрывается, когда курсор уходит.
+pub unsafe fn hover_open(index: usize, anchor: RECT) {
+    if STATE.with_borrow(|s| s.as_ref().is_some_and(|s| s.index == index)) {
+        return;
+    }
+    close();
+    show(index, anchor, true);
+}
+
+unsafe fn show(index: usize, anchor: RECT, by_hover: bool) {
     let all = win::loaded();
     let Some(group) = all.get(index) else { return };
     let cells = (group.children.len() + 1).min(view::VISIBLE); // последняя — «добавить»
@@ -67,7 +83,7 @@ pub unsafe fn toggle(index: usize, anchor: RECT) {
     wc.lpszClassName = class.as_ptr();
     RegisterClassW(&wc);
     let hwnd = CreateWindowExW(
-        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | if by_hover { WS_EX_NOACTIVATE } else { 0 },
         class.as_ptr(), class.as_ptr(), WS_POPUP,
         anchor.left, anchor.top, 1, 1,
         null_mut(), null_mut(), instance, null(),
@@ -92,11 +108,16 @@ pub unsafe fn toggle(index: usize, anchor: RECT) {
     // окно ещё не показано, поэтому под ним видно только чужое
     let (pw, ph) = (((full) * scale).round() as i32, ((view::H + view::PAD * 2.0) * scale).round() as i32);
     let back = if glassy { win::capture(x, y, pw, ph) } else { None };
-    STATE.set(Some(State { index, all: all.clone(), scale, from_right, open: 0.0, hover: None, glow: (0.0, 0.0), tick: Instant::now(), scroll: 0, back }));
+    STATE.set(Some(State { index, all: all.clone(), scale, from_right, open: 0.0, hover: None, glow: (0.0, 0.0), tick: Instant::now(), scroll: 0, back, anchor, away: None }));
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE);
     repaint(hwnd);
-    ShowWindow(hwnd, SW_SHOW);
-    SetForegroundWindow(hwnd);
+    if by_hover {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SetTimer(hwnd, 2, 60, None);
+    } else {
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+    }
     SetTimer(hwnd, 1, 10, None);
 }
 
@@ -132,7 +153,7 @@ unsafe fn repaint(hwnd: HWND) {
                 (g, b)
             });
             let more = (skip > 0, skip + take < group.children.len());
-            let pm = view::render(s.scale, win::config().round / 100.0, group.item.style, fonts, &lead, &cells, s.glow, s.open, s.from_right, glass, more);
+            let pm = view::render(s.scale, win::config().round / 100.0, group.item.style, fonts, &lead, &cells, s.glow, s.open, s.from_right, glass, more, &group.item.look);
             win::present(hwnd, &pm);
         });
     });
@@ -188,6 +209,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                 }
             });
+            0
+        }
+        WM_TIMER if wp == 2 => {
+            let mut p = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut p);
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(hwnd, &mut r);
+            let inside = |r: &RECT| p.x >= r.left - 6 && p.x < r.right + 6 && p.y >= r.top - 6 && p.y < r.bottom + 6;
+            let gone = STATE.with_borrow_mut(|s| {
+                let Some(s) = s else { return false };
+                if MENU.get() || inside(&r) || inside(&s.anchor) {
+                    s.away = None;
+                    return false;
+                }
+                s.away.get_or_insert_with(Instant::now).elapsed().as_millis() > 320
+            });
+            if gone {
+                close();
+            }
             0
         }
         WM_TIMER => {
@@ -271,7 +311,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     // сервер или игра: id — хвост адреса
                     Some(url) => {
                         let id = url.rsplit('/').next().unwrap_or("").to_string();
-                        match win::popup(hwnd, &[(1, "В начало списка"), (2, "Скрыть"), (3, "Настроить группу")]) {
+                        MENU.set(true);
+                        let choice = win::popup(hwnd, &[(1, "В начало списка"), (2, "Скрыть"), (3, "Настроить группу")]);
+                        MENU.set(false);
+                        match choice {
                             1 => {
                                 close();
                                 win::move_first(&source, &id);
@@ -288,7 +331,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     None => {
-                        if win::popup(hwnd, &[(1, "Настроить группу")]) == 1 {
+                        MENU.set(true);
+                        let choice = win::popup(hwnd, &[(1, "Настроить группу")]);
+                        MENU.set(false);
+                        if choice == 1 {
                             close();
                             settings::open_group(index);
                         }

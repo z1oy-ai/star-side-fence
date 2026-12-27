@@ -5,6 +5,7 @@ mod config;
 mod actions;
 mod draw;
 mod glass;
+mod pack;
 mod sources;
 mod folder_ui;
 mod glyphs;
@@ -117,13 +118,14 @@ fn main() {
     list.push(items::Item::new(items::Kind::Folder, "D:\\Игры"));
 
     let shot = |name: &str, dark: bool, tab: usize, view: ui::View, hv: Option<ui::Hit>| {
-        let st = ui::State { tab, view, scroll: 0, items: &list, editing: None, drag: None, status: "Готово: серверов — 12." };
+        let st = ui::State { tab, view, scroll: 0, items: &list, editing: None, drag: None, status: "Готово: серверов — 12.", picked: 0 };
         ui::render(ui::W, ui::H, 1.25, dark, &cfg, &st, &[], hv, &fonts).save_png(format!("docs/{name}.png")).unwrap();
     };
     shot("settings-dark", true, 0, ui::View::Main, Some(ui::Hit::Close));
     shot("settings-light", false, 0, ui::View::Main, None);
     shot("settings-buttons", true, 1, ui::View::Main, Some(ui::Hit::Edit(4)));
     shot("settings-group", false, 1, ui::View::Group(4), None);
+    shot("settings-menus", true, 3, ui::View::Main, None);
     shot("settings-icons", true, 1, ui::View::Picker((None, 4)), Some(ui::Hit::Glyph(6)));
 
     // три цвета мини-группы
@@ -134,7 +136,7 @@ fn main() {
             .collect()
     };
     let menus: Vec<Pixmap> = (0..3)
-        .map(|style| group_ui::render(1.5, 1.0, style, &fonts, &group_ui::Picture::Glyph(6), &cells(), (0.0, 1.0), 1.0, false, None, (false, false)))
+        .map(|style| group_ui::render(1.5, 1.0, style, &fonts, &group_ui::Picture::Glyph(6), &cells(), (0.0, 1.0), 1.0, false, None, (false, false), &items::Look::default()))
         .collect();
     let (mw, mh) = (menus[0].width(), menus[0].height());
     let mut all = Pixmap::new(mw + 60, mh * 3 + 60).unwrap();
@@ -173,6 +175,7 @@ fn main() {
     }
     shot.save_png("docs/glass.png").unwrap();
     shot_fx(&list, &fonts);
+    icon_sheet();
 
     // панель у края экрана: тёмная и светлая, со скруглением и без
     let faces: Vec<draw::Face> = (0..5).map(draw::Face::Glyph).collect();
@@ -210,7 +213,23 @@ fn shot_fx(list: &[items::Item], fonts: &ui::Fonts) {
     with.push(g);
     let n = with.len() - 1;
     for (name, tab, view) in [("settings-glass", 2, ui::View::Main), ("settings-discord", 1, ui::View::Group(n))] {
-        let st = ui::State { tab, view, scroll: 0, items: &with, editing: None, drag: None, status: "Готово: серверов — 12." };
+        let st = ui::State { tab, view, scroll: 0, items: &with, editing: None, drag: None, status: "Готово: серверов — 12.", picked: 0 };
         ui::render(ui::W, ui::H, 1.25, true, &cfg, &st, &[], None, fonts).save_png(format!("docs/{name}.png")).unwrap();
     }
+}
+
+/// Лист всех залитых значков — для проверки глазами и README.
+#[cfg(not(windows))]
+fn icon_sheet() {
+    use tiny_skia::*;
+    let n = glyphs::count() - glyphs::GLYPHS.len();
+    let cols = 14;
+    let mut sheet = Pixmap::new(cols as u32 * 60 + 20, n.div_ceil(cols) as u32 * 60 + 20).unwrap();
+    sheet.fill(Color::from_rgba8(12, 12, 14, 255));
+    for i in 0..n {
+        let icon = glyphs::line_icon(glyphs::GLYPHS.len() + i, 36, [255; 3]);
+        let (x, y) = (22 + (i % cols) as i32 * 60, 22 + (i / cols) as i32 * 60);
+        sheet.draw_pixmap(x, y, icon.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    }
+    sheet.save_png("docs/icons.png").unwrap();
 }

@@ -22,6 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const TIMER: usize = 1;
 const TIMER_FX: usize = 2; // прилипание, капля и «живое» стекло
+const TIMER_HOVER: usize = 3; // задержка перед открытием наведением
 const WM_LISTS: u32 = WM_APP + 1; // обновились списки Discord/Steam
 const BASE_SIZE: f32 = 0.75; // «100%» на ползунке
 
@@ -704,6 +705,13 @@ unsafe fn anchor(hwnd: HWND, i: usize) -> RECT {
 }
 
 /// Подсказка с названием кнопки — только у панели, пристыкованной к краю.
+/// Кнопка под курсором — группа, открывающаяся наведением?
+fn hover_group(hover: Option<usize>) -> bool {
+    hover.filter(|&i| i > 0).is_some_and(|i| {
+        loaded().get(i - 1).is_some_and(|l| l.item.kind == Kind::Group && l.item.look.hover)
+    })
+}
+
 unsafe fn show_tip(hwnd: HWND, hover: Option<usize>) {
     let c = config();
     let name = hover.filter(|&i| i > 0).and_then(|i| loaded().get(i - 1).map(|l| (i, l.item.title())));
@@ -868,7 +876,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             }
             if let Some(hover) = return_tip {
-                show_tip(hwnd, hover);
+                if hover_group(hover) {
+                    tip::hide();
+                    SetTimer(hwnd, TIMER_HOVER, 150, None);
+                } else {
+                    KillTimer(hwnd, TIMER_HOVER);
+                    show_tip(hwnd, hover);
+                }
             }
             0
         }
@@ -904,7 +918,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         let at = anchor(hwnd, i);
                         if l.item.kind == Kind::Group {
                             folder::close();
-                            group::toggle(i - 1, at);
+                            if l.item.look.hover {
+                                group::hover_open(i - 1, at);
+                            } else {
+                                group::toggle(i - 1, at);
+                            }
                         } else {
                             group::close();
                             launch(&l.item, at);
@@ -916,6 +934,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_MOUSELEAVE => {
+            KillTimer(hwnd, TIMER_HOVER);
             tip::hide();
             STATE.with_borrow_mut(|st| {
                 st.hover = None;
@@ -929,6 +948,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_LISTS => {
             reload();
+            0
+        }
+        WM_TIMER if wp == TIMER_HOVER => {
+            KillTimer(hwnd, TIMER_HOVER);
+            let now = STATE.with_borrow(|st| st.hover.filter(|_| st.drag_from.is_none()));
+            if let (true, Some(i)) = (hover_group(now), now) {
+                folder::close();
+                group::hover_open(i - 1, anchor(hwnd, i));
+            }
             0
         }
         WM_TIMER => {

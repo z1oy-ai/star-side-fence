@@ -2,6 +2,8 @@
 use crate::config::Slider;
 use crate::actions::ACTIONS;
 use crate::discord;
+use crate::items::Look;
+use windows_sys::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_FULLOPEN, CHOOSECOLORW};
 use crate::items::{self, Item, Kind, BUILTINS};
 use crate::ui::{self, Addr, Hit, View};
 use crate::win::{self, wide};
@@ -63,6 +65,7 @@ fn with_state<R>(f: impl FnOnce(&ui::State) -> R) -> R {
     let items = win::items();
     let editing = EDITING.with_borrow(|e| e.clone());
     let status = discord::status();
+    let picked = PICKED.get();
     f(&ui::State {
         tab: TAB.get(),
         view: VIEW.get(),
@@ -71,6 +74,7 @@ fn with_state<R>(f: impl FnOnce(&ui::State) -> R) -> R {
         editing: editing.as_ref().map(|(a, t)| (*a, t.as_str())),
         drag: MOVING.get(),
         status: &status,
+        picked,
     })
 }
 
@@ -193,6 +197,50 @@ unsafe fn under(hwnd: HWND, lp: LPARAM) -> (f32, f32, f32, Option<Hit>) {
     (px, py, w, with_state(|st| ui::hit(w, st, px, py)))
 }
 
+thread_local! {
+    static PICKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LOOK_DRAG: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Выбранная на вкладке «Мини-группы» (или открытая в редакторе) группа.
+fn current_group() -> Option<usize> {
+    if let View::Group(g) = VIEW.get() {
+        return Some(g);
+    }
+    with_state(|st| ui::groups(st).1)
+}
+
+fn change_look(f: impl FnOnce(&mut Look)) {
+    if let Some(g) = current_group() {
+        change_item((None, g), |i| f(&mut i.look));
+    }
+}
+
+unsafe fn slide_look(alpha: bool, w: f32, px: f32) {
+    let v = ui::look_value(w, alpha, px);
+    let now = current_group().and_then(|g| win::items().get(g).map(|i| i.look));
+    let old = now.and_then(|l| if alpha { l.opacity } else { l.round });
+    // перечитываем кнопки только когда значение правда изменилось
+    if old != Some(v) {
+        change_look(|l| if alpha { l.opacity = Some(v) } else { l.round = Some(v) });
+        refresh();
+    }
+}
+
+/// Системный выбор цвета.
+unsafe fn pick_colour(owner: HWND) -> Option<[u8; 3]> {
+    let mut custom = [0x00ff_ffffu32; 16];
+    let mut cc: CHOOSECOLORW = std::mem::zeroed();
+    cc.lStructSize = size_of::<CHOOSECOLORW>() as u32;
+    cc.hwndOwner = owner;
+    cc.lpCustColors = custom.as_mut_ptr();
+    cc.Flags = CC_FULLOPEN;
+    (ChooseColorW(&mut cc) != 0).then(|| {
+        let v = cc.rgbResult;
+        [v as u8, (v >> 8) as u8, (v >> 16) as u8]
+    })
+}
+
 unsafe fn slide(hwnd: HWND, slider: Slider, w: f32, px: f32) {
     let mut cfg = win::config();
     cfg.set(slider, ui::value_at(w, slider, px));
@@ -251,6 +299,21 @@ fn add(item: Item) {
     if at.is_some() {
         with_state(|st| SCROLL.set(ui::max_scroll(st)));
     }
+}
+
+/// Меню найденных на компьютере популярных программ; значок берётся у самой программы.
+unsafe fn choose_app(hwnd: HWND) -> Option<Item> {
+    let found = shell::find_apps();
+    if found.is_empty() {
+        let text = wide("Популярных программ в меню «Пуск» не нашлось. Добавьте нужную кнопкой «+ Файл».");
+        MessageBoxW(hwnd, text.as_ptr(), wide("Программы").as_ptr(), MB_OK | MB_ICONINFORMATION);
+        return None;
+    }
+    let list: Vec<(usize, &str)> = found.iter().enumerate().map(|(i, a)| (i + 1, a.0.as_str())).collect();
+    let (name, path) = found.get(win::popup(hwnd, &list).checked_sub(1)?)?;
+    let mut item = Item::new(Kind::File, path.clone());
+    item.name = name.clone();
+    Some(item)
 }
 
 unsafe fn click(hwnd: HWND, hit: Hit) {
@@ -322,8 +385,13 @@ unsafe fn click(hwnd: HWND, hit: Hit) {
         Hit::AddBuiltin => {
             let mut list: Vec<(usize, &str)> = BUILTINS.to_vec();
             list.extend(ACTIONS.iter().enumerate().map(|(i, a)| (100 + i, a.1)));
+            list.push((99, "Программы на компьютере…"));
             let n = win::popup(hwnd, &list);
-            if n >= 100 {
+            if n == 99 {
+                if let Some(app) = choose_app(hwnd) {
+                    add(app);
+                }
+            } else if n >= 100 {
                 add(Item::new(Kind::Action, ACTIONS[n - 100].0));
             } else if n != 0 {
                 add(Item::new(Kind::Builtin, n.to_string()));
@@ -344,8 +412,35 @@ unsafe fn click(hwnd: HWND, hit: Hit) {
             with_state(|st| SCROLL.set(SCROLL.get().min(ui::max_scroll(st))));
         }
         Hit::Style(n) => {
-            if let View::Group(g) = VIEW.get() {
+            if let Some(g) = current_group() {
                 change_item((None, g), |i| i.style = n);
+            }
+        }
+        Hit::Pick(next) => {
+            let count = with_state(|st| ui::groups(st).0.len()).max(1);
+            let now = PICKED.get().min(count - 1);
+            PICKED.set((now + if next { 1 } else { count - 1 }) % count);
+        }
+        Hit::Open(hover) => change_look(|l| l.hover = hover),
+        Hit::Swatch(accent, i) => {
+            let colour = match i {
+                0 => None,
+                i if i <= ui::PRESETS.len() => Some(ui::PRESETS[i - 1]),
+                _ => match pick_colour(hwnd) {
+                    Some(c) => Some(c),
+                    None => return,
+                },
+            };
+            change_look(|l| if accent { l.accent = colour } else { l.bg = colour });
+        }
+        Hit::ResetLook => change_look(|l| *l = Look { hover: l.hover, ..Look::default() }),
+        Hit::ApplyAll => {
+            let mut all = win::items();
+            if let Some(from) = current_group().and_then(|g| all.get(g)).map(|i| (i.look, i.style)) {
+                for i in all.iter_mut().filter(|i| i.kind == Kind::Group) {
+                    (i.look, i.style) = from;
+                }
+                win::set_items(all);
             }
         }
         Hit::Glyph(_) | Hit::IconFile | Hit::IconDefault => {
@@ -371,7 +466,7 @@ unsafe fn click(hwnd: HWND, hit: Hit) {
             ui::apply(&mut cfg, hit);
             win::set_config(cfg, true);
         }
-        Hit::Slider(_) | Hit::Row(_) => {}
+        Hit::Slider(_) | Hit::LookSlider(_) | Hit::Row(_) => {}
     }
     refresh();
 }
@@ -418,6 +513,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let (px, py, w, hit) = under(hwnd, lp);
             if let Some(slider) = DRAG.get() {
                 slide(hwnd, slider, w, px);
+                return 0;
+            }
+            if let Some(alpha) = LOOK_DRAG.get() {
+                slide_look(alpha, w, px);
                 return 0;
             }
             // нажали на строку и потянули — переставляем
@@ -467,11 +566,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 SetCapture(hwnd);
                 slide(hwnd, slider, w, px);
             }
+            if let Some(Hit::LookSlider(alpha)) = hit {
+                LOOK_DRAG.set(Some(alpha));
+                SetCapture(hwnd);
+                slide_look(alpha, w, px);
+            }
             0
         }
         WM_LBUTTONUP => {
             if DRAG.get().is_some() {
                 ReleaseCapture(); // сохранение — в WM_CAPTURECHANGED
+                return 0;
+            }
+            if LOOK_DRAG.take().is_some() {
+                PRESSED.set(None);
+                ReleaseCapture();
                 return 0;
             }
             let pressed = PRESSED.take();
@@ -488,6 +597,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_CAPTURECHANGED => {
+            LOOK_DRAG.set(None);
             if DRAG.take().is_some() {
                 win::set_config(win::config(), true);
             }

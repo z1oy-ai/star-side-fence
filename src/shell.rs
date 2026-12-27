@@ -286,3 +286,55 @@ pub fn copy_text(owner: HWND, text: &str) {
         }
     }
 }
+
+const POPULAR: [&str; 34] = [
+    "discord", "steam", "telegram", "whatsapp", "chrome", "firefox", "edge", "yandex", "opera", "brave", "spotify",
+    "яндекс музыка", "obs studio", "visual studio code", "intellij", "pycharm", "rustrover", "blockbench", "blender",
+    "photoshop", "figma", "epic games", "battle.net", "roblox", "minecraft", "prism", "curseforge", "modrinth",
+    "vlc", "zoom", "notion", "obsidian", "word", "excel",
+];
+
+fn walk(dir: &std::path::Path, depth: u8, out: &mut Vec<(String, String)>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if depth < 3 {
+                walk(&path, depth + 1, out);
+            }
+            continue;
+        }
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase());
+        let Some(name) = path.file_stem().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        let low = name.to_lowercase();
+        let junk = ["uninstall", "удал", "readme", "help", "wordpad"].iter().any(|w| low.contains(w));
+        if ext.as_deref() == Some("lnk") && !junk && POPULAR.iter().any(|p| low.contains(p)) {
+            out.push((name, path.to_string_lossy().into_owned()));
+        }
+    }
+}
+
+/// Популярные программы из меню «Пуск» (и Prism Launcher из своей папки).
+pub fn find_apps() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for var in ["APPDATA", "ProgramData"] {
+        if let Some(base) = std::env::var_os(var) {
+            walk(&std::path::Path::new(&base).join("Microsoft/Windows/Start Menu/Programs"), 0, &mut out);
+        }
+    }
+    // сборки лаунчера часто ставятся без ярлыка
+    if !out.iter().any(|a| a.0.to_lowercase().contains("prism")) {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            for dir in ["Programs/PrismLauncher", "PrismLauncher"] {
+                let exe = std::path::Path::new(&local).join(dir).join("prismlauncher.exe");
+                if exe.is_file() {
+                    out.push(("Prism Launcher".into(), exe.to_string_lossy().into_owned()));
+                    break;
+                }
+            }
+        }
+    }
+    out.sort_by_key(|a| a.0.to_lowercase());
+    out.dedup_by_key(|a| a.0.to_lowercase());
+    out.truncate(40);
+    out
+}

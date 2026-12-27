@@ -18,6 +18,49 @@ const KINDS: [(Kind, &str); 6] = [
 /// Встроенные действия: номер значка и название.
 pub const BUILTINS: [(usize, &str); 4] = [(1, "Календарь"), (2, "Discord"), (3, "Проводник"), (4, "Диспетчер")];
 
+/// Личное оформление и поведение мини-группы. `None` — как решает стиль.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    pub hover: bool,            // открывать наведением, а не нажатием
+    pub bg: Option<[u8; 3]>,
+    pub accent: Option<[u8; 3]>,
+    pub round: Option<u8>,      // %
+    pub opacity: Option<u8>,    // %
+}
+
+impl Look {
+    fn to_text(self) -> String {
+        let hex = |c: [u8; 3]| format!("{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+        let parts = [
+            self.hover.then(|| "h=1".to_string()),
+            self.bg.map(|c| format!("bg={}", hex(c))),
+            self.accent.map(|c| format!("ac={}", hex(c))),
+            self.round.map(|v| format!("r={v}")),
+            self.opacity.map(|v| format!("o={v}")),
+        ];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(";")
+    }
+
+    fn from_text(text: &str) -> Look {
+        let colour = |v: &str| {
+            let n = u32::from_str_radix(v, 16).ok().filter(|_| v.len() == 6)?;
+            Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+        };
+        let mut look = Look::default();
+        for (key, v) in text.split(';').filter_map(|p| p.split_once('=')) {
+            match key {
+                "h" => look.hover = v == "1",
+                "bg" => look.bg = colour(v),
+                "ac" => look.accent = colour(v),
+                "r" => look.round = v.parse().ok().map(|n: u8| n.min(100)),
+                "o" => look.opacity = v.parse().ok().map(|n: u8| n.clamp(30, 100)),
+                _ => {}
+            }
+        }
+        look
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Item {
     pub kind: Kind,
@@ -26,11 +69,12 @@ pub struct Item {
     pub name: String, // пусто — по пути
     pub style: usize, // стиль меню мини-группы
     pub children: Vec<Item>,
+    pub look: Look,
 }
 
 impl Item {
     pub fn new(kind: Kind, path: impl Into<String>) -> Self {
-        Item { kind, path: path.into(), icon: String::new(), name: String::new(), style: 0, children: Vec::new() }
+        Item { kind, path: path.into(), icon: String::new(), name: String::new(), style: 0, children: Vec::new(), look: Look::default() }
     }
 
     /// Номер встроенного действия (1..=4).
@@ -76,7 +120,7 @@ pub fn defaults() -> Vec<Item> {
 fn line(out: &mut String, level: usize, i: &Item) {
     let kind = KINDS.iter().find(|k| k.0 == i.kind).map_or("file", |k| k.1);
     let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-    *out += &format!("{level}\t{kind}\t{}\t{}\t{}\t{}\n", clean(&i.path), clean(&i.icon), clean(&i.name), i.style);
+    *out += &format!("{level}\t{kind}\t{}\t{}\t{}\t{}\t{}\n", clean(&i.path), clean(&i.icon), clean(&i.name), i.style, i.look.to_text());
 }
 
 pub fn to_text(items: &[Item]) -> String {
@@ -121,6 +165,7 @@ pub fn from_text(text: &str) -> Vec<Item> {
         item.icon = p[3].into();
         item.name = p[4].into();
         item.style = p[5].parse().unwrap_or(0).min(3);
+        item.look = Look::from_text(p.get(6).copied().unwrap_or(""));
         if p[0] == "0" {
             if list.len() < MAX_ITEMS {
                 list.push(item);
@@ -151,6 +196,7 @@ mod tests {
         let mut g = Item::new(Kind::Group, "");
         g.name = "Игры".into();
         g.style = 1;
+        g.look = Look { hover: true, bg: Some([1, 2, 255]), accent: None, round: Some(40), opacity: Some(80) };
         g.children.push(Item::new(Kind::Link, "https://www.youtube.com/x"));
         let mut v = defaults();
         v.push(g);

@@ -1,6 +1,7 @@
 //! Горизонтальное меню мини-группы: белое, цветное или тёмное.
 use crate::draw::{fill, rrect, solid, stroke};
 use crate::glass::{self, Glass};
+use crate::items::Look;
 use crate::glyphs::line_icon;
 use crate::ui::{Align, Canvas, Fonts};
 use tiny_skia::*;
@@ -64,7 +65,13 @@ fn draw_picture(cv: &mut Canvas, p: &Picture, cx: f32, cy: f32, size: f32, color
 
 /// `open` — 0..1, насколько меню выехало; `glow` — положение подсветки (в ячейках) и её яркость.
 #[allow(clippy::too_many_arguments)]
-pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, cells: &[Cell], glow: (f32, f32), open: f32, from_right: bool, glass: Option<(Glass, &Pixmap)>, more: (bool, bool)) -> Pixmap {
+pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, cells: &[Cell], glow: (f32, f32), open: f32, from_right: bool, glass: Option<(Glass, &Pixmap)>, more: (bool, bool), look: &Look) -> Pixmap {
+    let round = look.round.map_or(round, |r| r as f32 / 100.0);
+    // на тёмном — светлый текст и наоборот
+    let contrast = |c: [u8; 3]| -> [u8; 3] {
+        let light = 0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32;
+        if light > 150.0 { [36, 34, 42] } else { [250, 250, 252] }
+    };
     let full = width(cells.len());
     let pm = Pixmap::new(((full + PAD * 2.0) * s).round() as u32, ((H + PAD * 2.0) * s).round() as u32).unwrap();
     let mut cv = Canvas { pm, s, fonts };
@@ -79,6 +86,9 @@ pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, c
         },
         _ => ([253, 252, 253], [46, 44, 50], RED),
     };
+    let ink = look.bg.map_or(ink, contrast);
+    let bg = look.bg.unwrap_or(bg);
+    let accent = look.accent.unwrap_or(if look.bg.is_some() && style != 0 && style != 2 { ink } else { accent });
     // пилюля «выезжает» из своей кнопки
     let e = 1.0 - (1.0 - open.clamp(0.0, 1.0)).powi(3);
     let w = H + (full - H) * e;
@@ -93,6 +103,9 @@ pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, c
         Some((g, back)) if style == 3 => {
             let px = body.clone().transform(ts).unwrap();
             glass::paint(&mut cv.pm, &px, back, g, s);
+            if let Some(c) = look.bg {
+                fill(&mut cv.pm, &body, &solid(c[0], c[1], c[2], 130), ts);
+            }
         }
         _ => fill(&mut cv.pm, &body, &solid(bg[0], bg[1], bg[2], 255), ts),
     }
@@ -104,7 +117,7 @@ pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, c
         match style {
             // белая и красная: плитка под пунктом
             0 => {
-                fill(&mut cv.pm, &rrect(x + 4.0, PAD + 8.0, CELL - 8.0, H - 16.0, (radius - 8.0).clamp(3.0, 24.0)), &solid(204, 22, 48, (26.0 * power) as u8), ts);
+                fill(&mut cv.pm, &rrect(x + 4.0, PAD + 8.0, CELL - 8.0, H - 16.0, (radius - 8.0).clamp(3.0, 24.0)), &solid(accent[0], accent[1], accent[2], (30.0 * power) as u8), ts);
             }
             1 => {
                 fill(&mut cv.pm, &rrect(x + 3.0, PAD + 6.0, CELL - 6.0, H - 12.0, (radius - 6.0).clamp(3.0, 26.0)), &solid(0, 0, 0, (38.0 * power) as u8), ts);
@@ -120,7 +133,7 @@ pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, c
                 p.cubic_to(x + 6.0, bot, x - 2.0, top, x + CELL / 2.0, top);
                 p.cubic_to(x + CELL + 2.0, top, x + CELL - 6.0, bot, (x + CELL + 30.0).min(PAD + full - 20.0), bot);
                 if let Some(path) = p.finish() {
-                    stroke(&mut cv.pm, &path, &solid(222, 40, 62, (255.0 * power) as u8), 2.0, ts);
+                    stroke(&mut cv.pm, &path, &solid(accent[0], accent[1], accent[2], (255.0 * power) as u8), 2.0, ts);
                 }
             }
         }
@@ -138,6 +151,7 @@ pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, c
         3 => ([255, 255, 255], [40, 38, 52]),
         _ => (RED, [255, 255, 255]),
     };
+    let (disc, mark) = look.accent.map_or((disc, mark), |a| (a, contrast(a)));
     // кнопка отстоит от края на 12, значит и радиус у неё на 12 меньше
     let lead_r = (radius - 12.0).clamp(3.0, 30.0);
     fill(&mut cv.pm, &rrect(cx - 31.0, cy - 29.0, 62.0, 62.0, lead_r), &solid(0, 0, 0, 40), ts);
@@ -164,6 +178,10 @@ pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, c
         if more.1 {
             cv.text("›", PAD + full - 8.0, PAD + H / 2.0, 18.0, true, ink, Align::Center);
         }
+    }
+    if let Some(o) = look.opacity.filter(|&o| o < 100) {
+        let k = o as u32;
+        cv.pm.data_mut().iter_mut().for_each(|v| *v = (*v as u32 * k / 100) as u8);
     }
     cv.pm
 }

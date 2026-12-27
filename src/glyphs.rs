@@ -2,6 +2,7 @@
 //! Мини-язык: M x y — перейти, L x y… — линии, Z — замкнуть, C x y r — круг,
 //! D x y r — залитый кружок, Q cx cy x y — дуга.
 use crate::draw::solid;
+use crate::pack::PACK;
 use tiny_skia::*;
 
 pub const GLYPHS: [&str; 24] = [
@@ -37,8 +38,57 @@ pub const GLYPHS: [&str; 24] = [
     "M 4 4 L 10 4 10 10 4 10 Z M 14 4 L 20 4 20 10 14 10 Z M 4 14 L 10 14 10 20 4 20 Z M 14 14 L 20 14 20 20 14 20 Z",
 ];
 
+/// Сколько всего значков: линейные и залитые.
+pub fn count() -> usize {
+    GLYPHS.len() + PACK.len()
+}
+
+/// Контур из `pack.rs`: только абсолютные `M x y`, `L x y`, `Q`, `C` и `Z`.
+fn outline(d: &str) -> Option<Path> {
+    let mut p = PathBuilder::new();
+    let mut words = d.split_ascii_whitespace();
+    while let Some(cmd) = words.next() {
+        let mut n = || words.next().and_then(|w| w.parse::<f32>().ok());
+        match cmd {
+            "M" => p.move_to(n()?, n()?),
+            "L" => p.line_to(n()?, n()?),
+            "Q" => p.quad_to(n()?, n()?, n()?, n()?),
+            "C" => p.cubic_to(n()?, n()?, n()?, n()?, n()?, n()?),
+            "Z" => p.close(),
+            _ => return None,
+        }
+    }
+    p.finish()
+}
+
+fn solid_icon(n: usize, side: u32, color: [u8; 3]) -> Pixmap {
+    let side = side.max(1);
+    let mut pm = Pixmap::new(side, side).unwrap();
+    let (_, d, evenodd) = PACK[n % PACK.len()];
+    let rule = if evenodd { FillRule::EvenOdd } else { FillRule::Winding };
+    if let Some(path) = outline(d) {
+        let ts = Transform::from_scale(side as f32 / 24.0, side as f32 / 24.0);
+        pm.fill_path(&path, &solid(color[0], color[1], color[2], 255), rule, ts, None);
+    }
+    pm
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_pack_icon_draws() {
+        for n in super::GLYPHS.len()..super::count() {
+            let pm = super::line_icon(n, 24, [255; 3]);
+            assert!(pm.pixels().iter().any(|p| p.alpha() > 0), "значок {n}");
+        }
+    }
+}
+
 /// Значок `n`, нарисованный цветом `color` на квадрате `side`×`side` пикселей.
 pub fn line_icon(n: usize, side: u32, color: [u8; 3]) -> Pixmap {
+    if n >= GLYPHS.len() {
+        return solid_icon(n - GLYPHS.len(), side, color);
+    }
     let side = side.max(1);
     let mut pm = Pixmap::new(side, side).unwrap();
     let ts = Transform::from_scale(side as f32 / 24.0, side as f32 / 24.0);
