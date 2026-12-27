@@ -489,10 +489,10 @@ unsafe fn click(hwnd: HWND, hit: Hit) {
         Hit::Reset => {
             win::set_star("");
             // сбрасываем внешний вид, способ открытия папок не трогаем
-            let cfg = crate::config::Config { in_app: win::config().in_app, hide: win::config().hide, ..Default::default() };
+            let cfg = crate::config::Config { in_app: win::config().in_app, hide: win::config().hide, notify: win::config().notify, news: win::config().news, ..Default::default() };
             win::set_config(cfg, true);
         }
-        Hit::Theme(_) | Hit::Anim(_) | Hit::StarAnim(_) | Hit::StarIdle(_) | Hit::Mode(_) | Hit::Dock(_) | Hit::Material(_) | Hit::Hide(_) => {
+        Hit::Theme(_) | Hit::Anim(_) | Hit::StarAnim(_) | Hit::StarIdle(_) | Hit::Notify | Hit::News | Hit::Mode(_) | Hit::Dock(_) | Hit::Material(_) | Hit::Hide(_) => {
             let mut cfg = win::config();
             ui::apply(&mut cfg, hit);
             win::set_config(cfg, true);

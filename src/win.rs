@@ -2,7 +2,7 @@ use crate::config::{Anim, Config, Theme};
 use crate::items::{self, Item, Kind};
 use crate::ui::View;
 use crate::glass::Glass;
-use crate::{actions, hide, sources, tray, update};
+use crate::{actions, hide, notify, sources, tray, update};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use crate::{draw, folder, group, settings, shell, tip};
 use std::rc::Rc;
@@ -25,6 +25,7 @@ const TIMER: usize = 1;
 const TIMER_FX: usize = 2; // прилипание, капля и «живое» стекло
 const TIMER_HOVER: usize = 3; // задержка перед открытием наведением
 const TIMER_UPDATE: usize = 4;
+const TIMER_FEED: usize = 6; // уведомления и новости
 const WM_UPDATE: u32 = WM_APP + 2;
 const TIMER_HIDE: usize = 5;
 const BASE_SIZE: f32 = 0.75; // «100%» на ползунке
@@ -437,7 +438,7 @@ unsafe fn auto_hide(hwnd: HWND) {
     // после «Показать» из трея даём несколько секунд, чтобы дотянуться до панели
     let asked = SHOW_UNTIL.get().is_some_and(|t| t > Instant::now());
     // пока открыто своё меню или окошко, панель не убираем
-    if !want && !asked && c.hide > 0 && !MENU.get() && !group::is_open() && !folder::is_open() {
+    if !want && !asked && c.hide > 0 && !MENU.get() && !group::is_open() && !folder::is_open() && !notify::is_open() {
         let base = BASE.get();
         let (s, t, busy) = STATE.with_borrow(|st| (st.scale, st.t, st.drag_from.is_some()));
         if busy {
@@ -476,12 +477,51 @@ unsafe fn auto_hide(hwnd: HWND) {
     }
 }
 
+/// Один раз добавляет на панель кнопку с колокольчиком.
+fn add_feed_button() {
+    if !read("sidebar_feed.txt").is_empty() {
+        return;
+    }
+    write("sidebar_feed.txt", "1");
+    if loaded().len() < items::MAX_ITEMS {
+        add_item(Item::new(Kind::Action, "feed"));
+    }
+}
+
+/// Прямоугольник самой панели (без тени) на экране.
+pub unsafe fn panel_rect() -> RECT {
+    let (s, t) = STATE.with_borrow(|st| (st.scale, st.t));
+    let c = config();
+    let base = BASE.get();
+    let height = draw::height(t, c.anim, c.star_anim != 0, count(), c.spacing);
+    let (left, top) = (base.0 + (draw::PAD * s) as i32, base.1 + (draw::PAD * s) as i32);
+    RECT { left, top, right: left + (draw::W * s) as i32, bottom: top + (height * s) as i32 }
+}
+
+/// Перерисовать панель (например, появился значок непрочитанного).
+pub unsafe fn redraw() {
+    let hwnd = PANEL.get() as HWND;
+    if !hwnd.is_null() {
+        STATE.with_borrow(|st| repaint(hwnd, st));
+    }
+}
+
+/// Открыта ли сейчас игра или видео на весь экран.
+pub unsafe fn fullscreen_now() -> bool {
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    GetMonitorInfoW(MonitorFromWindow(PANEL.get() as HWND, MONITOR_DEFAULTTONEAREST), &mut mi);
+    let m = mi.rcMonitor;
+    hide::fullscreen(app_window(GetForegroundWindow()), [m.left, m.top, m.right, m.bottom])
+}
+
 unsafe fn tray_menu(hwnd: HWND) {
     let toggle = if IsWindowVisible(hwnd) != 0 { "Спрятать панель" } else { "Показать панель" };
-    match popup(hwnd, &[(1, toggle), (2, "Настройки"), (3, "Проверить обновления"), (4, "Закрыть")]) {
+    match popup(hwnd, &[(1, toggle), (5, "Уведомления и новости"), (2, "Настройки"), (3, "Проверить обновления"), (4, "Закрыть")]) {
         1 => tray_toggle(hwnd),
         2 => settings::open(),
         3 => update::check(true),
+        5 => notify::open_center(panel_rect(), 0),
         4 => {
             DestroyWindow(hwnd);
         }
@@ -677,6 +717,7 @@ pub unsafe fn launch(item: &Item, at: RECT) {
         Kind::Folder | Kind::File | Kind::Link => {
             shell(&item.path);
         }
+        Kind::Action if item.path == "feed" => notify::toggle(at),
         Kind::Action => actions::run(&item.path),
         Kind::Group => {}
     }
@@ -788,6 +829,7 @@ unsafe fn repaint(hwnd: HWND, st: &State) {
         dark: is_dark(&c),
         star_anim: c.star_anim,
         star_idle: c.star_idle,
+        badge: notify::unread(),
         phase: START.get().map_or(0.0, |t| t.elapsed().as_secs_f32()),
         zoom: c.zoom / 100.0,
         step: c.spacing,
@@ -894,13 +936,14 @@ pub unsafe fn choose_group(hwnd: HWND) -> Option<Item> {
 }
 
 unsafe fn star_menu(hwnd: HWND) {
-    let mut list = vec![(1, "Настройки")];
+    let mut list = vec![(1, "Настройки"), (7, "Уведомления и новости")];
     if loaded().len() < items::MAX_ITEMS {
         list.extend([(2, "Новая мини-группа"), (3, "Добавить папку"), (4, "Добавить программу или файл")]);
     }
     list.extend([(6, "Проверить обновления"), (5, "Закрыть")]);
     match popup(hwnd, &list) {
         1 => settings::open(),
+        7 => notify::open_center(panel_rect(), 0),
         2 => {
             if let Some(g) = choose_group(hwnd) {
                 let index = loaded().len();
@@ -1097,6 +1140,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             effects(hwnd);
             0
         }
+        WM_TIMER if wp == TIMER_FEED => {
+            notify::poll();
+            0
+        }
         WM_TIMER if wp == TIMER_UPDATE => {
             // первый раз — вскоре после запуска, дальше раз в 6 часов
             SetTimer(hwnd, TIMER_UPDATE, 6 * 60 * 60 * 1000, None);
@@ -1250,7 +1297,10 @@ pub fn run() {
             let _ = std::fs::remove_dir_all(dir.join("discord"));
         }
         SetTimer(hwnd, TIMER_UPDATE, 8000, None);
+        SetTimer(hwnd, TIMER_FEED, 1000, None);
+        add_feed_button();
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        notify::start();
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

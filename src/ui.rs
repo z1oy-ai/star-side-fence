@@ -64,6 +64,8 @@ pub enum Hit {
     StarIdle(usize),
     StarPick,
     MenuAnim(usize),
+    Notify,
+    News,
     Sv,
     Hue,
     ColourPreset(usize),
@@ -352,6 +354,8 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
     }
     if st.tab == 4 {
         v.extend(segments(w, 86.0, 3).enumerate().map(|(i, r)| (Hit::Hide(i), r)));
+        v.push((Hit::Notify, (x, 376.0, cw, 40.0)));
+        v.push((Hit::News, (x, 420.0, cw, 40.0)));
         return v;
     }
     if st.tab == 3 {
@@ -427,6 +431,8 @@ pub fn apply(c: &mut Config, hit: Hit) {
         Hit::Anim(i) => c.anim = ANIMS[i],
         Hit::StarAnim(i) => c.star_anim = i,
         Hit::StarIdle(i) => c.star_idle = i,
+        Hit::Notify => c.notify = !c.notify,
+        Hit::News => c.news = !c.news,
         Hit::Mode(i) => c.in_app = i == 1,
         Hit::Dock(i) => c.dock = i == 1,
         Hit::Material(i) => c.glass = i,
@@ -1010,6 +1016,14 @@ fn behaviour_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, hover: Option
     cv.card((x, 254.0, cw, 78.0), p);
     cv.text("Возле часов: левый клик — спрятать или показать панель,", x + 16.0, 280.0, 12.5, false, p.main, Align::Left);
     cv.text("правый — настройки, обновления и «Закрыть».", x + 16.0, 304.0, 12.5, false, p.main, Align::Left);
+    caption(cv, w, p, 358.0, "УВЕДОМЛЕНИЯ И НОВОСТИ");
+    cv.card((x, 372.0, cw, 92.0), p);
+    for (hit, label, on, y) in [(Hit::Notify, "Показывать уведомления возле панели", c.notify, 396.0), (Hit::News, "Скидки Steam и новости при запуске", c.news, 440.0)] {
+        cv.text(label, x + 16.0, y, 13.5, false, if hover == Some(hit) { ACCENT } else { p.main }, Align::Left);
+        let sx = x + cw - 58.0;
+        cv.rect((sx, y - 11.0, 42.0, 22.0), 11.0, if on { ACCENT } else { p.line });
+        cv.dot(sx + if on { 31.0 } else { 11.0 }, y, 8.5, [255, 255, 255, 255]);
+    }
 }
 
 fn look_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, hover: Option<Hit>) {

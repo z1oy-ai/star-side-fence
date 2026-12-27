@@ -11,6 +11,8 @@ mod update;
 mod pack;
 mod sources;
 mod hide;
+mod feed;
+mod feed_ui;
 mod folder_ui;
 mod glyphs;
 mod group_ui;
@@ -30,6 +32,8 @@ mod shell;
 mod tip;
 #[cfg(windows)]
 mod tray;
+#[cfg(windows)]
+mod notify;
 #[cfg(windows)]
 mod win;
 
@@ -53,7 +57,7 @@ fn main() {
             hover[i] = 1.0;
         }
         let faces: Vec<draw::Face> = (0..5).map(draw::Face::Glyph).collect();
-        draw::render(S, &draw::Frame { glass: None, drop: None, round: 1.0, dock: None, faces: &faces, t, anim, dark, star_anim: 1, star_idle: 0, phase: 0.0, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None })
+        draw::render(S, &draw::Frame { glass: None, drop: None, round: 1.0, dock: None, faces: &faces, t, anim, dark, star_anim: 1, star_idle: 0, phase: 0.0, badge: false, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None })
     };
     let canvas = |w: u32, h: u32| {
         let mut bg = Pixmap::new(w, h).unwrap();
@@ -145,6 +149,22 @@ fn main() {
     }
     shot("settings-icons", true, 1, ui::View::Picker((None, 4)), Some(ui::Hit::Glyph(6)));
 
+    // карточки и окно новостей
+    let card = |source: &str, title: &str, body: &str| feed::Card { source: source.into(), title: title.into(), body: body.into(), link: String::new() };
+    let notes = [
+        card("Discord", "Артём", "Заходи в голосовой, начинаем катку через пять минут"),
+        card("Скидки Steam", "Cyberpunk 2077 — −65%", "Ещё скидки: Hades, Terraria"),
+        card("Новости игр", "Свежие новости", "Здесь будет самый новый заголовок про игры"),
+    ];
+    let cards: Vec<(&feed::Card, f32)> = notes.iter().zip([0.8, 0.55, 0.3]).collect();
+    feed_ui::toasts(1.5, true, &fonts, &cards, None).save_png("docs/toasts.png").unwrap();
+    let deals = [
+        card("Скидки Steam", "Пример игры", "−75%  ·  $9.99 вместо $39.99"),
+        card("Скидки Steam", "Ещё одна игра", "−60%  ·  $7.99 вместо $19.99"),
+        card("Скидки Steam", "Третья игра", "−50%  ·  $14.99 вместо $29.99"),
+    ];
+    feed_ui::center(1.25, true, &fonts, 1, &deals, 0, Some(feed_ui::Hit::Row(0)), false).save_png("docs/feed.png").unwrap();
+
     // три цвета мини-группы
     let cells = || -> Vec<group_ui::Cell> {
         [("Главная", 0), ("Поиск", 1), ("Создать", 2), ("Чаты", 3), ("Сохранённое", 19)]
@@ -187,7 +207,7 @@ fn main() {
         hover[2] = 1.0;
         let (_, cy) = draw::center(2, 74.0);
         let drop = draw::Drop { x: draw::PAD + draw::W / 2.0, y: cy + 8.0, stretch: 12.0, alpha: 1.0 };
-        let f = draw::Frame { glass: Some((g, &back)), drop: Some(drop), round: 1.0, dock: None, faces: &faces, t: 1.0, anim: Anim::Smooth, dark: true, star_anim: 1, star_idle: 0, phase: 0.0, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None };
+        let f = draw::Frame { glass: Some((g, &back)), drop: Some(drop), round: 1.0, dock: None, faces: &faces, t: 1.0, anim: Anim::Smooth, dark: true, star_anim: 1, star_idle: 0, phase: 0.0, badge: false, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None };
         shot.draw_pixmap(x, y, draw::render(1.5, &f).as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
     shot.save_png("docs/glass.png").unwrap();
@@ -207,7 +227,7 @@ fn main() {
     for (side, dark, round, x) in shots {
         let mut hover = [0.0; draw::MAX];
         hover[2] = 1.0;
-        let f = draw::Frame { glass: None, drop: None, round, dock: side, faces: &faces, t: 1.0, anim: Anim::Smooth, dark, star_anim: 1, star_idle: 0, phase: 0.0, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None };
+        let f = draw::Frame { glass: None, drop: None, round, dock: side, faces: &faces, t: 1.0, anim: Anim::Smooth, dark, star_anim: 1, star_idle: 0, phase: 0.0, badge: false, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None };
         dock.draw_pixmap(x, 20, draw::render(1.5, &f).as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
     let tip = group_ui::tooltip(1.5, &fonts, true, "Discord", true);

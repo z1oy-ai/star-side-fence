@@ -1,5 +1,6 @@
 //! Готовые действия: (ключ, название, значок из набора).
-pub const ACTIONS: [(&str, &str, usize); 14] = [
+pub const ACTIONS: [(&str, &str, usize); 15] = [
+    ("feed", "Уведомления и новости", 17),
     ("desktop", "Рабочий стол", 20),
     ("screenshot", "Скриншот", 12),
     ("clipboard", "Буфер обмена", 22),

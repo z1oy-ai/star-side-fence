@@ -299,6 +299,7 @@ pub struct Frame<'a> {
     pub dark: bool,
     pub star_anim: usize,
     pub star_idle: usize,
+    pub badge: bool, // есть непрочитанное
     pub phase: f32, // секунды, для анимации в покое
     pub zoom: f32,    // насколько растёт значок под курсором (0.14 = на 14%)
     pub step: f32,    // расстояние между кнопками
@@ -466,6 +467,11 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
             pp.opacity *= fade;
         }
         pm.draw_pixmap(0, 0, ic.as_ref(), &pp, tr, None);
+        if i == 0 && f.badge {
+            let dot = Transform::from_scale(s, s);
+            fill(&mut pm, &circle(cx + 17.0, cy - 17.0, 7.0), &solid(255, 255, 255, 255), dot);
+            fill(&mut pm, &circle(cx + 17.0, cy - 17.0, 5.0), &solid(240, 62, 80, 255), dot);
+        }
     }
     if f.opacity < 1.0 {
         // цвета уже умножены на альфу, поэтому гасим все четыре канала

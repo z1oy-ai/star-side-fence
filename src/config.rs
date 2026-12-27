@@ -59,6 +59,8 @@ pub struct Config {
     pub anim: Anim,
     pub star_anim: usize, // звезда при открытии: нет, вращение, пульс, прыжок, качание, переворот
     pub star_idle: usize, // в покое: нет, дыхание, вращение, мерцание
+    pub notify: bool,     // показывать уведомления Windows
+    pub news: bool,       // скидки и новости при запуске
     pub dock: bool,   // стиль «у края экрана»
     pub round: f32,   // скругление, %
     pub glass: usize, // 0 градиент, 1 матовое, 2 прозрачное, 3 размытие
@@ -82,6 +84,8 @@ impl Default for Config {
             anim: Anim::Smooth,
             star_anim: 1,
             star_idle: 0,
+            notify: true,
+            news: true,
             hide: 2,
             in_app: false,
             dock: false,
@@ -144,7 +148,7 @@ impl Config {
             "theme={theme}\nanim={anim}\nstar_anim={}\nstar_idle={}\nin_app={}\ndock={}\n",
             self.star_anim, self.star_idle, self.in_app as u8, self.dock as u8
         );
-        out += &format!("glass={}\ncover={}\n", self.glass, self.hide);
+        out += &format!("glass={}\ncover={}\nnotify={}\nnews={}\n", self.glass, self.hide, self.notify as u8, self.news as u8);
         for s in SLIDERS {
             out += &format!("{}={}\n", s.key(), self.get(s));
         }
@@ -166,6 +170,8 @@ impl Config {
                 "star_anim" => c.star_anim = (v as usize).min(5),
                 "star_idle" => c.star_idle = (v as usize).min(3),
                 "in_app" => c.in_app = v != 0.0,
+                "notify" => c.notify = v != 0.0,
+                "news" => c.news = v != 0.0,
                 "cover" => c.hide = (v as usize).min(2),
                 "dock" => c.dock = v != 0.0,
                 "glass" => c.glass = (v as usize).min(3),
