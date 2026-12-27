@@ -2,7 +2,8 @@ use crate::config::{Anim, Config, Theme};
 use crate::items::{self, Item, Kind};
 use crate::ui::View;
 use crate::glass::Glass;
-use crate::{actions, discord, sources, update};
+use crate::{actions, hide, sources, update};
+use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use crate::{draw, folder, group, settings, shell, tip};
 use std::rc::Rc;
 use std::cell::{Cell, RefCell};
@@ -25,7 +26,7 @@ const TIMER_FX: usize = 2; // прилипание, капля и «живое»
 const TIMER_HOVER: usize = 3; // задержка перед открытием наведением
 const TIMER_UPDATE: usize = 4;
 const WM_UPDATE: u32 = WM_APP + 2;
-const WM_LISTS: u32 = WM_APP + 1; // обновились списки Discord/Steam
+const TIMER_HIDE: usize = 5;
 const BASE_SIZE: f32 = 0.75; // «100%» на ползунке
 
 #[derive(Default)]
@@ -128,7 +129,7 @@ fn steam_games() -> Vec<sources::Entry> {
             if let (Some(id), Some(name)) = (first("appid"), first("name")) {
                 // служебный пакет, а не игра
                 if id != "228980" && id.bytes().all(|b| b.is_ascii_digit()) {
-                    games.push(sources::Entry { id, name, icon: String::new() });
+                    games.push(sources::Entry { id, name });
                 }
             }
         }
@@ -138,23 +139,20 @@ fn steam_games() -> Vec<sources::Entry> {
     games
 }
 
-/// Список источника в порядке пользователя.
-fn entries(source: &str) -> Vec<sources::Entry> {
-    let mut list = match source {
-        "steam" => steam_games(),
-        _ => sources::from_text(&read("sidebar_discord.tsv")),
-    };
-    let order: Vec<String> = read(&format!("sidebar_{source}_first.txt")).lines().map(str::to_string).collect();
+/// Игры Steam в порядке пользователя.
+fn entries() -> Vec<sources::Entry> {
+    let mut list = steam_games();
+    let order: Vec<String> = read("sidebar_steam_first.txt").lines().map(str::to_string).collect();
     list.sort_by_key(|e| order.iter().position(|id| *id == e.id).unwrap_or(usize::MAX));
     list
 }
 
 fn source_items(source: &str) -> Vec<Item> {
-    sources::items(source, &entries(source), &hidden(source))
+    if source == "steam" { sources::items(&entries(), &hidden(source)) } else { Vec::new() }
 }
 
 fn known(source: &str) -> bool {
-    sources::SOURCES.iter().any(|s| s.0 == source)
+    source == "steam"
 }
 
 pub fn move_first(source: &str, id: &str) {
@@ -191,21 +189,13 @@ pub fn reload() {
     set_items(list);
 }
 
-/// Из любого потока: сказать окну, что списки обновились.
-pub fn notify() {
-    let hwnd = NOTIFY.load(std::sync::atomic::Ordering::SeqCst) as HWND;
-    if !hwnd.is_null() {
-        discord::post(hwnd, WM_LISTS);
-    }
-}
-
 static NOTIFY: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 /// Из потока обновления: есть новости.
 pub fn notify_update() {
     let hwnd = NOTIFY.load(std::sync::atomic::Ordering::SeqCst) as HWND;
     if !hwnd.is_null() {
-        discord::post(hwnd, WM_UPDATE);
+        unsafe { PostMessageW(hwnd, WM_UPDATE, 0, 0) };
     }
 }
 
@@ -362,8 +352,80 @@ fn fingerprint(pm: &tiny_skia::Pixmap) -> u64 {
     pm.data().iter().step_by(13).fold(0xcbf29ce484222325, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
+/// Активное окно чужой программы (не рабочий стол и не панель задач).
+unsafe fn other_window() -> Option<(hide::Area, bool)> {
+    let fg = GetForegroundWindow();
+    if fg.is_null() || IsIconic(fg) != 0 {
+        return None;
+    }
+    let mut pid = 0;
+    GetWindowThreadProcessId(fg, &mut pid);
+    if pid == std::process::id() {
+        return None;
+    }
+    let mut name = [0u16; 64];
+    let n = GetClassNameW(fg, name.as_mut_ptr(), name.len() as i32).max(0) as usize;
+    let class = String::from_utf16_lossy(&name[..n]);
+    if ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"].contains(&class.as_str()) {
+        return None;
+    }
+    // видимые границы окна, без невидимой рамки и тени
+    let mut r: RECT = std::mem::zeroed();
+    let size = size_of::<RECT>() as u32;
+    if DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS as u32, &mut r as *mut _ as *mut _, size) != 0 {
+        GetWindowRect(fg, &mut r);
+    }
+    let titled = GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
+    Some(([r.left, r.top, r.right, r.bottom], titled))
+}
+
+/// Прячет или возвращает панель.
+unsafe fn auto_hide(hwnd: HWND) {
+    let c = config();
+    let shown = IsWindowVisible(hwnd) != 0;
+    let mut want = false;
+    if c.hide > 0 {
+        let base = BASE.get();
+        let (s, t, busy) = STATE.with_borrow(|st| (st.scale, st.t, st.drag_from.is_some()));
+        if busy {
+            return;
+        }
+        let height = draw::height(t, c.anim, c.spin, count(), c.spacing);
+        let left = base.0 + (draw::PAD * s) as i32;
+        let top = base.1 + (draw::PAD * s) as i32;
+        let panel = [left, top, left + (draw::W * s) as i32, top + (height * s) as i32];
+        let mut cur = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut cur);
+        // когда панель уже показана, область чуть шире — чтобы не мигала
+        let m = if shown { (40.0 * s) as i32 } else { (8.0 * s) as i32 };
+        let near = hide::overlaps([cur.x, cur.y, cur.x + 1, cur.y + 1], [panel[0] - m, panel[1] - m, panel[2] + m, panel[3] + m]);
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+        let m = mi.rcMonitor;
+        want = hide::wanted(c.hide, other_window(), [m.left, m.top, m.right, m.bottom], panel, near);
+    }
+    if want && shown {
+        tip::hide();
+        group::close();
+        folder::close();
+        KillTimer(hwnd, TIMER_HOVER);
+        ShowWindow(hwnd, SW_HIDE);
+    } else if !want && !shown {
+        STATE.with_borrow_mut(|st| {
+            st.hover = None;
+            st.pressed = None;
+        });
+        STATE.with_borrow(|st| repaint(hwnd, st));
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+}
+
 /// Такт эффектов: тянемся к курсору, двигаем каплю, следим за фоном.
 unsafe fn effects(hwnd: HWND) {
+    if IsWindowVisible(hwnd) == 0 {
+        return;
+    }
     let c = config();
     let mut cur = POINT { x: 0, y: 0 };
     GetCursorPos(&mut cur);
@@ -529,12 +591,7 @@ pub unsafe fn launch(item: &Item, at: RECT) {
         },
         Kind::Folder if in_app && std::path::Path::new(&item.path).is_dir() => folder::toggle((&item.path).into(), at),
         Kind::Folder | Kind::File | Kind::Link => {
-            // нет приложения Discord — открываем сервер в браузере
-            if !shell(&item.path) {
-                if let Some(rest) = item.path.strip_prefix("discord://-/") {
-                    shell(&format!("https://discord.com/{rest}"));
-                }
-            }
+            shell(&item.path);
         }
         Kind::Action => actions::run(&item.path),
         Kind::Group => {}
@@ -733,10 +790,9 @@ unsafe fn show_tip(hwnd: HWND, hover: Option<usize>) {
 
 /// Меню «какую группу создать».
 pub unsafe fn choose_group(hwnd: HWND) -> Option<Item> {
-    let n = popup(hwnd, &[(1, "Пустая группа"), (2, "Серверы Discord"), (3, "Игры Steam")]);
+    let n = popup(hwnd, &[(1, "Пустая группа"), (3, "Игры Steam")]);
     let (source, name, icon) = match n {
         1 => ("", "", "glyph:23"),
-        2 => ("discord", "Discord", "glyph:3"),
         3 => ("steam", "Steam", "glyph:9"),
         _ => return None,
     };
@@ -788,7 +844,6 @@ unsafe fn item_menu(hwnd: HWND, n: usize) {
         (Kind::Group, _) => vec![(2, "Настроить группу")],
         (Kind::File, _) => vec![admin, (3, "Показать в проводнике")],
         (Kind::Folder, _) => vec![(3, "Показать в проводнике")],
-        (_, Some(2)) => vec![(7, "Сделать меню серверов")],
         (_, Some(3)) => vec![admin],
         (_, Some(4)) => vec![admin, (4, "Настройки")],
         _ => vec![],
@@ -813,15 +868,6 @@ unsafe fn item_menu(hwnd: HWND, n: usize) {
         6 => {
             list.remove(n);
             set_items(list);
-        }
-        7 => {
-            let mut g = Item::new(Kind::Group, "discord");
-            g.name = "Discord".into();
-            g.icon = "glyph:3".into();
-            g.style = 3;
-            list[n] = g;
-            set_items(list);
-            settings::open_group(n);
         }
         _ => {}
     }
@@ -953,6 +999,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             });
             0
         }
+        WM_TIMER if wp == TIMER_HIDE => {
+            auto_hide(hwnd);
+            0
+        }
         WM_TIMER if wp == TIMER_FX => {
             effects(hwnd);
             0
@@ -965,10 +1015,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_UPDATE => {
             update::handle(hwnd);
-            0
-        }
-        WM_LISTS => {
-            reload();
             0
         }
         WM_TIMER if wp == TIMER_HOVER => {
@@ -1088,6 +1134,16 @@ pub fn run() {
         NOTIFY.store(hwnd as isize, std::sync::atomic::Ordering::SeqCst);
         DragAcceptFiles(hwnd, 1);
         SetTimer(hwnd, TIMER_FX, 25, None);
+        SetTimer(hwnd, TIMER_HIDE, 200, None);
+        // остатки убранного меню серверов Discord
+        for name in ["sidebar_discord.tsv", "sidebar_discord_app.txt", "sidebar_discord_first.txt", "sidebar_discord_hidden.txt"] {
+            if let Some(f) = data_file(name) {
+                let _ = std::fs::remove_file(f);
+            }
+        }
+        if let Some(dir) = data_file("sidebar_cache") {
+            let _ = std::fs::remove_dir_all(dir.join("discord"));
+        }
         SetTimer(hwnd, TIMER_UPDATE, 8000, None);
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 

@@ -1,7 +1,6 @@
 //! Окно настроек: без системной рамки, всё рисуется в `ui`.
 use crate::config::Slider;
 use crate::actions::ACTIONS;
-use crate::discord;
 use crate::items::Look;
 use windows_sys::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_FULLOPEN, CHOOSECOLORW};
 use crate::items::{self, Item, Kind, BUILTINS};
@@ -64,7 +63,6 @@ pub fn with_fonts(f: impl FnOnce(&ui::Fonts)) {
 fn with_state<R>(f: impl FnOnce(&ui::State) -> R) -> R {
     let items = win::items();
     let editing = EDITING.with_borrow(|e| e.clone());
-    let status = discord::status();
     let picked = PICKED.get();
     f(&ui::State {
         tab: TAB.get(),
@@ -73,7 +71,6 @@ fn with_state<R>(f: impl FnOnce(&ui::State) -> R) -> R {
         items: &items,
         editing: editing.as_ref().map(|(a, t)| (*a, t.as_str())),
         drag: MOVING.get(),
-        status: &status,
         picked,
     })
 }
@@ -349,14 +346,6 @@ unsafe fn click(hwnd: HWND, hit: Hit) {
                 }
             }
         }
-        Hit::Portal => {
-            win::run_verb("open", "https://discord.com/developers/applications", "");
-        }
-        Hit::CopyRedirect => shell::copy_text(hwnd, discord::REDIRECT),
-        Hit::PasteId => {
-            discord::set_client_id(&shell::clipboard_text(hwnd).unwrap_or_default());
-        }
-        Hit::Connect => discord::connect(),
         Hit::Unhide => {
             if let View::Group(g) = VIEW.get() {
                 if let Some(source) = win::items().get(g).map(|i| i.path.clone()) {
@@ -460,10 +449,10 @@ unsafe fn click(hwnd: HWND, hit: Hit) {
         }
         Hit::Reset => {
             // сбрасываем внешний вид, способ открытия папок не трогаем
-            let cfg = crate::config::Config { in_app: win::config().in_app, ..Default::default() };
+            let cfg = crate::config::Config { in_app: win::config().in_app, hide: win::config().hide, ..Default::default() };
             win::set_config(cfg, true);
         }
-        Hit::Theme(_) | Hit::Anim(_) | Hit::Spin | Hit::Mode(_) | Hit::Dock(_) | Hit::Material(_) => {
+        Hit::Theme(_) | Hit::Anim(_) | Hit::Spin | Hit::Mode(_) | Hit::Dock(_) | Hit::Material(_) | Hit::Hide(_) => {
             let mut cfg = win::config();
             ui::apply(&mut cfg, hit);
             win::set_config(cfg, true);

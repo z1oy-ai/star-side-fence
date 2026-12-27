@@ -275,18 +275,6 @@ pub fn clipboard_link(owner: HWND) -> Option<String> {
     }
 }
 
-pub fn copy_text(owner: HWND, text: &str) {
-    const CF_UNICODETEXT: u32 = 13;
-    let bytes: Vec<u8> = wide(text).iter().flat_map(|c| c.to_le_bytes()).collect();
-    unsafe {
-        if OpenClipboard(owner) != 0 {
-            EmptyClipboard();
-            SetClipboardData(CF_UNICODETEXT, global(&bytes));
-            CloseClipboard();
-        }
-    }
-}
-
 const POPULAR: [&str; 34] = [
     "discord", "steam", "telegram", "whatsapp", "chrome", "firefox", "edge", "yandex", "opera", "brave", "spotify",
     "яндекс музыка", "obs studio", "visual studio code", "intellij", "pycharm", "rustrover", "blockbench", "blender",

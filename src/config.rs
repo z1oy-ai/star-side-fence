@@ -65,6 +65,7 @@ pub struct Config {
     pub tint: f32,
     pub refract: f32,
     pub magnet: f32,  // насколько панель тянется к курсору, %
+    pub hide: usize,  // прятаться: 0 никогда, 1 полный экран, 2 ещё и когда перекрыта
     pub in_app: bool, // открывать папки окошком приложения
     pub speed: f32,   // множитель, 1.0 — обычная
     pub size: f32,    // %
@@ -79,6 +80,7 @@ impl Default for Config {
             theme: Theme::System,
             anim: Anim::Smooth,
             spin: true,
+            hide: 1,
             in_app: false,
             dock: false,
             round: 100.0,
@@ -140,7 +142,7 @@ impl Config {
             "theme={theme}\nanim={anim}\nspin={}\nin_app={}\ndock={}\n",
             self.spin as u8, self.in_app as u8, self.dock as u8
         );
-        out += &format!("glass={}\n", self.glass);
+        out += &format!("glass={}\nhide={}\n", self.glass, self.hide);
         for s in SLIDERS {
             out += &format!("{}={}\n", s.key(), self.get(s));
         }
@@ -159,6 +161,7 @@ impl Config {
                 "anim" => c.anim = *ANIMS.get(v as usize).unwrap_or(&c.anim),
                 "spin" => c.spin = v != 0.0,
                 "in_app" => c.in_app = v != 0.0,
+                "hide" => c.hide = (v as usize).min(2),
                 "dock" => c.dock = v != 0.0,
                 "glass" => c.glass = (v as usize).min(3),
                 _ => {

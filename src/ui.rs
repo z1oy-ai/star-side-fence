@@ -41,8 +41,6 @@ pub struct State<'a> {
     pub editing: Option<(Addr, &'a str)>,
     /// Перетаскиваемая строка и куда она сейчас встанет.
     pub drag: Option<(usize, usize)>,
-    /// Что сейчас с подключением Discord.
-    pub status: &'a str,
     /// Какая по счёту мини-группа выбрана на вкладке «Мини-группы».
     pub picked: usize,
 }
@@ -61,10 +59,6 @@ pub enum Hit {
     Mode(usize),
     Dock(usize),
     Material(usize),
-    Portal,
-    CopyRedirect,
-    PasteId,
-    Connect,
     Unhide,
     Pick(bool), // соседняя группа
     Open(bool), // наведением?
@@ -73,6 +67,7 @@ pub enum Hit {
     ApplyAll,
     ResetLook,
     Update,
+    Hide(usize),
     NewGroup,
     AddFolder,
     AddFile,
@@ -218,6 +213,7 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
         (Hit::Tab(2), (14.0, 94.0, SIDE - 28.0, 32.0)),
         (Hit::Tab(3), (14.0, 132.0, SIDE - 28.0, 32.0)),
         (Hit::Tab(1), (14.0, 170.0, SIDE - 28.0, 32.0)),
+        (Hit::Tab(4), (14.0, 208.0, SIDE - 28.0, 32.0)),
         (Hit::Reset, (14.0, H - 52.0, SIDE - 28.0, 32.0)),
         (Hit::Update, (14.0, H - 88.0, SIDE - 28.0, 32.0)),
     ];
@@ -239,6 +235,10 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
             let (tx, ty, len) = track(w, s);
             v.push((Hit::Slider(s), (tx - 10.0, ty - 14.0, len + 20.0, 28.0)));
         }
+        return v;
+    }
+    if st.tab == 4 {
+        v.extend(segments(w, 86.0, 3).enumerate().map(|(i, r)| (Hit::Hide(i), r)));
         return v;
     }
     if st.tab == 3 {
@@ -292,14 +292,6 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
         v.push((Hit::Icon((None, g)), (x + 10.0, 95.0, 40.0, 40.0)));
         v.extend(segments(w, 188.0, 4).enumerate().map(|(i, r)| (Hit::Style(i), r)));
         let source = st.items.get(g).map_or("", |i| i.path.as_str());
-        if source == "discord" {
-            let mut top = buttons(w, 412.0, 2);
-            v.extend(top.next().map(|r| (Hit::Portal, r)));
-            v.extend(top.next().map(|r| (Hit::CopyRedirect, r)));
-            let mut low = buttons(w, 456.0, 2);
-            v.extend(low.next().map(|r| (Hit::PasteId, r)));
-            v.extend(low.next().map(|r| (Hit::Connect, r)));
-        }
         if !source.is_empty() {
             v.extend(buttons(w, 560.0, 1).map(|r| (Hit::Unhide, r)));
         } else if items.len() < MAX_GROUP {
@@ -332,6 +324,7 @@ pub fn apply(c: &mut Config, hit: Hit) {
         Hit::Mode(i) => c.in_app = i == 1,
         Hit::Dock(i) => c.dock = i == 1,
         Hit::Material(i) => c.glass = i,
+        Hit::Hide(i) => c.hide = i,
         _ => {}
     }
 }
@@ -452,7 +445,7 @@ pub fn render(w: f32, h: f32, s: f32, dark: bool, c: &Config, st: &State, images
     cv.rect((0.0, 0.0, SIDE, h), 0.0, p.side);
     title_bar(&mut cv, w, &p, hover);
 
-    for (i, name, y) in [(0, "Оформление", 56.0), (2, "Стекло", 94.0), (3, "Мини-группы", 132.0), (1, "Кнопки", 170.0)] {
+    for (i, name, y) in [(0, "Оформление", 56.0), (2, "Стекло", 94.0), (3, "Мини-группы", 132.0), (1, "Кнопки", 170.0), (4, "Поведение", 208.0)] {
         let on = i == st.tab;
         if on || hover == Some(Hit::Tab(i)) {
             cv.rect((14.0, y, SIDE - 28.0, 32.0), 8.0, if on { ACCENT } else { p.over });
@@ -471,6 +464,7 @@ pub fn render(w: f32, h: f32, s: f32, dark: bool, c: &Config, st: &State, images
     match (st.tab, st.view) {
         (0, _) => look_tab(&mut cv, w, &p, c, hover),
         (2, _) => glass_tab(&mut cv, w, &p, c, dark, hover),
+        (4, _) => behaviour_tab(&mut cv, w, &p, c, hover),
         (3, _) => menus_tab(&mut cv, w, &p, c, st, hover),
         (_, View::Picker(_)) => picker(&mut cv, w, &p, st.scroll, hover),
         _ => list_view(&mut cv, w, &p, c, st, images, hover),
@@ -709,6 +703,21 @@ fn menus_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, hover
     }
 }
 
+fn behaviour_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, hover: Option<Hit>) {
+    let (x, cw) = content_x(w);
+    caption(cv, w, p, 62.0, "ПРЯТАТЬ ПАНЕЛЬ");
+    cv.rect((x, 76.0, cw, 50.0), 14.0, p.card);
+    segmented(cv, w, p, 86.0, &["Никогда", "Полный экран", "Если перекрыта"], c.hide.min(2), hover, Hit::Hide);
+    let lines: &[&str] = match c.hide {
+        0 => &["Панель всегда поверх всех окон."],
+        1 => &["Панель исчезает, когда игра или видео", "открыты на весь экран."],
+        _ => &["Панель исчезает на полном экране и когда активное", "окно залезает под неё. Подведите курсор к её месту,", "и она появится (кроме полного экрана)."],
+    };
+    for (i, line) in lines.iter().enumerate() {
+        cv.text(line, x + 4.0, 152.0 + i as f32 * 22.0, 12.5, false, p.dim, Align::Left);
+    }
+}
+
 fn look_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, hover: Option<Hit>) {
     let (x, cw) = content_x(w);
     for (title, y) in [("ТЕМА", 62.0), ("СТИЛЬ ПАНЕЛИ", 142.0), ("АНИМАЦИЯ", 224.0), ("ПАНЕЛЬ", 354.0)] {
@@ -813,7 +822,7 @@ fn list_view(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, image
         cv.rect((x, 178.0, cw, 50.0), 14.0, p.card);
         segmented(cv, w, p, 188.0, &STYLES, me.style, hover, Hit::Style);
         if !me.path.is_empty() {
-            source_card(cv, w, p, me, st.status, hover);
+            source_card(cv, w, p, hover);
             return;
         }
         caption(cv, w, p, 258.0, "ПУНКТЫ — ПЕРЕТАСКИВАЙТЕ, ЧТОБЫ МЕНЯТЬ ПОРЯДОК");
@@ -894,37 +903,14 @@ fn list_view(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, image
     }
 }
 
-/// Редактор «умной» группы: подключение вместо списка пунктов.
-fn source_card(cv: &mut Canvas, w: f32, p: &Palette, me: &Item, status: &str, hover: Option<Hit>) {
+/// Редактор группы Steam: список заполняется сам.
+fn source_card(cv: &mut Canvas, w: f32, p: &Palette, hover: Option<Hit>) {
     let (x, cw) = content_x(w);
-    let discord = me.path == "discord";
-    caption(cv, w, p, 258.0, if discord { "СЕРВЕРЫ DISCORD" } else { "ИГРЫ STEAM" });
-    cv.rect((x, 272.0, cw, if discord { 130.0 } else { 100.0 }), 14.0, p.card);
-    let lines: &[&str] = if discord {
-        &[
-            "Настройка один раз:",
-            "1. Откройте портал → New Application → любое имя.",
-            "2. OAuth2 → Redirects → вставьте адрес → Save.",
-            "3. Скопируйте Application ID и нажмите «Вставить ID».",
-            "4. «Подключить» и разрешите доступ в браузере.",
-        ]
-    } else {
-        &["Установленные игры берутся из Steam сами.", "Колесо мыши листает список,", "правый клик по игре — скрыть или поднять в начало."]
-    };
+    caption(cv, w, p, 258.0, "ИГРЫ STEAM");
+    cv.rect((x, 272.0, cw, 100.0), 14.0, p.card);
+    let lines = ["Установленные игры берутся из Steam сами.", "Колесо мыши листает список,", "правый клик по игре — скрыть или поднять в начало."];
     for (i, line) in lines.iter().enumerate() {
-        cv.text(line, x + 16.0, 294.0 + i as f32 * 22.0, 12.5, i == 0 && discord, p.main, Align::Left);
-    }
-    let tone = |h: Hit| if hover == Some(h) { p.over } else { p.seg };
-    if discord {
-        let rows = [(412.0, [(Hit::Portal, "Открыть портал"), (Hit::CopyRedirect, "Копировать адрес")]), (456.0, [(Hit::PasteId, "Вставить ID"), (Hit::Connect, "Подключить / обновить")])];
-        for (y, row) in rows {
-            for ((hit, label), r) in row.into_iter().zip(buttons(w, y, 2)) {
-                let main = hit == Hit::Connect;
-                button(cv, r, label, if main { ACCENT } else { tone(hit) }, if main { WHITE } else { p.main });
-            }
-        }
-        let status = cv.fit(status, 12.0, false, cw - 30.0);
-        cv.text(&status, x + cw / 2.0, 520.0, 12.0, false, p.dim, Align::Center);
+        cv.text(line, x + 16.0, 294.0 + i as f32 * 22.0, 12.5, false, p.main, Align::Left);
     }
     for r in buttons(w, 560.0, 1) {
         button(cv, r, "Вернуть скрытые", if hover == Some(Hit::Unhide) { p.over } else { p.card }, p.main);

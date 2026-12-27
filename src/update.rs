@@ -48,7 +48,7 @@ pub use imp::{check, handle};
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use crate::discord;
+    use crate::net;
     use crate::win::{self, wide};
     use sha2::{Digest, Sha256};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -83,7 +83,7 @@ mod imp {
         }
         std::thread::spawn(move || {
             let path = format!("/repos/{REPO}/releases/latest");
-            let release = unsafe { discord::get("api.github.com", &path, "Accept: application/vnd.github+json") }
+            let release = unsafe { net::get("api.github.com", &path, "Accept: application/vnd.github+json") }
                 .and_then(|body| parse(&String::from_utf8_lossy(&body)));
             let outcome = match release {
                 Some(r) if newer(&r.version, env!("CARGO_PKG_VERSION")) => Outcome::Found(r, manual),
@@ -104,7 +104,7 @@ mod imp {
         }
         std::thread::spawn(move || {
             let file = std::env::temp_dir().join(format!("StarSideFence-Setup-{}.exe", r.version));
-            let outcome = match unsafe { discord::get("github.com", &r.path, "") } {
+            let outcome = match unsafe { net::get("github.com", &r.path, "") } {
                 Some(data) if format!("{:x}", Sha256::digest(&data)) == r.sha256 => match std::fs::write(&file, data) {
                     Ok(()) => Outcome::Ready(file),
                     Err(_) => Outcome::Failed("Не удалось сохранить установщик."),

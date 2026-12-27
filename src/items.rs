@@ -166,6 +166,10 @@ pub fn from_text(text: &str) -> Vec<Item> {
         item.name = p[4].into();
         item.style = p[5].parse().unwrap_or(0).min(3);
         item.look = Look::from_text(p.get(6).copied().unwrap_or(""));
+        // меню серверов убрано: на его месте остаётся обычная кнопка Discord
+        if item.kind == Kind::Group && item.path == "discord" {
+            item = Item::new(Kind::Builtin, "2");
+        }
         if p[0] == "0" {
             if list.len() < MAX_ITEMS {
                 list.push(item);
@@ -200,7 +204,7 @@ mod tests {
         g.children.push(Item::new(Kind::Link, "https://www.youtube.com/x"));
         let mut v = defaults();
         v.push(g);
-        v.push(Item::new(Kind::Group, "discord"));
+        v.push(Item::new(Kind::Group, "steam"));
         v.push(Item::new(Kind::Action, "lock"));
         assert_eq!(from_text(&to_text(&v)), v);
         assert_eq!(v[4].children[0].title(), "youtube.com");
@@ -211,6 +215,12 @@ mod tests {
         let v = from_text("file\tC:\\a b\\x.exe\t\n");
         assert_eq!(v.len(), 5);
         assert_eq!(v[4].title(), "x");
+    }
+
+    #[test]
+    fn discord_menu_becomes_button() {
+        let v = from_text(&to_text(&[Item::new(Kind::Group, "discord")]));
+        assert_eq!(v[0].builtin(), Some(2));
     }
 
     #[test]

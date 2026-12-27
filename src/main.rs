@@ -10,13 +10,14 @@ mod appicon;
 mod update;
 mod pack;
 mod sources;
+mod hide;
 mod folder_ui;
 mod glyphs;
 mod group_ui;
 mod items;
 mod ui;
 #[cfg(windows)]
-mod discord;
+mod net;
 #[cfg(windows)]
 mod folder;
 #[cfg(windows)]
@@ -121,7 +122,7 @@ fn main() {
     list.push(items::Item::new(items::Kind::Folder, "D:\\Игры"));
 
     let shot = |name: &str, dark: bool, tab: usize, view: ui::View, hv: Option<ui::Hit>| {
-        let st = ui::State { tab, view, scroll: 0, items: &list, editing: None, drag: None, status: "Готово: серверов — 12.", picked: 0 };
+        let st = ui::State { tab, view, scroll: 0, items: &list, editing: None, drag: None, picked: 0 };
         ui::render(ui::W, ui::H, 1.25, dark, &cfg, &st, &[], hv, &fonts).save_png(format!("docs/{name}.png")).unwrap();
     };
     shot("settings-dark", true, 0, ui::View::Main, Some(ui::Hit::Close));
@@ -206,19 +207,12 @@ fn main() {
     folder_ui::render(1.25, true, &fonts, "Игры", true, &list, 0, folder_ui::Hit::Row(1)).save_png("docs/folder.png").unwrap();
 }
 
-/// Вкладка «Стекло» и редактор группы Discord.
+/// Вкладки «Стекло» и «Поведение».
 #[cfg(not(windows))]
 fn shot_fx(list: &[items::Item], fonts: &ui::Fonts) {
     let cfg = config::Config { glass: 2, ..Default::default() };
-    let mut with = list.to_vec();
-    let mut g = items::Item::new(items::Kind::Group, "discord");
-    g.name = "Discord".into();
-    g.icon = "glyph:3".into();
-    g.style = 3;
-    with.push(g);
-    let n = with.len() - 1;
-    for (name, tab, view) in [("settings-glass", 2, ui::View::Main), ("settings-discord", 1, ui::View::Group(n))] {
-        let st = ui::State { tab, view, scroll: 0, items: &with, editing: None, drag: None, status: "Готово: серверов — 12.", picked: 0 };
+    for (name, tab, view) in [("settings-glass", 2, ui::View::Main), ("settings-behaviour", 4, ui::View::Main)] {
+        let st = ui::State { tab, view, scroll: 0, items: list, editing: None, drag: None, picked: 0 };
         ui::render(ui::W, ui::H, 1.25, true, &cfg, &st, &[], None, fonts).save_png(format!("docs/{name}.png")).unwrap();
     }
 }
