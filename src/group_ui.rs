@@ -1,5 +1,6 @@
 //! Горизонтальное меню мини-группы: белое, цветное или тёмное.
 use crate::draw::{fill, rrect, solid, stroke};
+use crate::glass::{self, Glass};
 use crate::glyphs::line_icon;
 use crate::ui::{Align, Canvas, Fonts};
 use tiny_skia::*;
@@ -8,7 +9,8 @@ pub const PAD: f32 = 16.0;
 pub const H: f32 = 84.0;
 const LEAD: f32 = 84.0;
 pub const CELL: f32 = 70.0;
-pub const STYLES: [&str; 3] = ["Белый", "Красный", "Тёмный"];
+pub const STYLES: [&str; 4] = ["Белый", "Красный", "Тёмный", "Стекло"];
+pub const VISIBLE: usize = 8; // ячеек видно сразу, дальше — колесо мыши
 const RED: [u8; 3] = [204, 22, 48];
 
 pub enum Picture<'a> {
@@ -62,7 +64,7 @@ fn draw_picture(cv: &mut Canvas, p: &Picture, cx: f32, cy: f32, size: f32, color
 
 /// `open` — 0..1, насколько меню выехало; `glow` — положение подсветки (в ячейках) и её яркость.
 #[allow(clippy::too_many_arguments)]
-pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, cells: &[Cell], glow: (f32, f32), open: f32, from_right: bool) -> Pixmap {
+pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, cells: &[Cell], glow: (f32, f32), open: f32, from_right: bool, glass: Option<(Glass, &Pixmap)>, more: (bool, bool)) -> Pixmap {
     let full = width(cells.len());
     let pm = Pixmap::new(((full + PAD * 2.0) * s).round() as u32, ((H + PAD * 2.0) * s).round() as u32).unwrap();
     let mut cv = Canvas { pm, s, fonts };
@@ -71,6 +73,10 @@ pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, c
     let (bg, ink, accent): ([u8; 3], [u8; 3], [u8; 3]) = match style {
         1 => (RED, [255, 255, 255], [255, 255, 255]),
         2 => ([42, 42, 44], [225, 224, 228], [222, 40, 62]),
+        3 => match glass {
+            Some((g, _)) if !g.dark => ([253, 252, 253], [30, 28, 36], [30, 28, 36]),
+            _ => ([60, 60, 70], [255, 255, 255], [255, 255, 255]),
+        },
         _ => ([253, 252, 253], [46, 44, 50], RED),
     };
     // пилюля «выезжает» из своей кнопки
@@ -83,7 +89,13 @@ pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, c
         fill(&mut cv.pm, &rrect(x0 - g, PAD - g + 6.0, w + g * 2.0, H + g * 2.0, radius + g), &solid(40, 8, 24, 5), ts);
     }
     let body = rrect(x0, PAD, w, H, radius);
-    fill(&mut cv.pm, &body, &solid(bg[0], bg[1], bg[2], 255), ts);
+    match glass {
+        Some((g, back)) if style == 3 => {
+            let px = body.clone().transform(ts).unwrap();
+            glass::paint(&mut cv.pm, &px, back, g, s);
+        }
+        _ => fill(&mut cv.pm, &body, &solid(bg[0], bg[1], bg[2], 255), ts),
+    }
 
     let visible = |from: f32, to: f32| from >= x0 - 1.0 && to <= x0 + w + 1.0;
     let (pos, power) = glow;
@@ -96,6 +108,9 @@ pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, c
             }
             1 => {
                 fill(&mut cv.pm, &rrect(x + 3.0, PAD + 6.0, CELL - 6.0, H - 12.0, (radius - 6.0).clamp(3.0, 26.0)), &solid(0, 0, 0, (38.0 * power) as u8), ts);
+            }
+            3 => {
+                fill(&mut cv.pm, &rrect(x + 3.0, PAD + 6.0, CELL - 6.0, H - 12.0, (radius - 6.0).clamp(3.0, 26.0)), &solid(255, 255, 255, (55.0 * power) as u8), ts);
             }
             // тёмная: красная волна, обтекающая пункт
             _ => {
@@ -120,6 +135,7 @@ pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, c
     let (disc, mark) = match style {
         1 => ([255, 255, 255], RED),
         2 => ([52, 51, 54], [222, 40, 62]),
+        3 => ([255, 255, 255], [40, 38, 52]),
         _ => (RED, [255, 255, 255]),
     };
     // кнопка отстоит от края на 12, значит и радиус у неё на 12 меньше
@@ -139,6 +155,15 @@ pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, c
         draw_picture(&mut cv, &c.picture, x + CELL / 2.0, PAD + 33.0 - lift, 24.0, color);
         let label = cv.fit(&c.label, 11.0, false, CELL - 8.0);
         cv.text(&label, x + CELL / 2.0, PAD + 58.0 - lift, 11.0, false, ink, Align::Center);
+    }
+    // стрелки: есть ещё пункты
+    if e >= 1.0 {
+        if more.0 {
+            cv.text("‹", cell_x(0.0) - 4.0, PAD + H / 2.0, 18.0, true, ink, Align::Center);
+        }
+        if more.1 {
+            cv.text("›", PAD + full - 8.0, PAD + H / 2.0, 18.0, true, ink, Align::Center);
+        }
     }
     cv.pm
 }

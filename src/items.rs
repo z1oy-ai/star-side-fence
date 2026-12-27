@@ -4,9 +4,10 @@ pub const MAX_ITEMS: usize = 12; // кнопок на панели (не счи�
 pub const MAX_GROUP: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Folder, File, Link, Builtin, Group }
+pub enum Kind { Folder, File, Link, Builtin, Group, Action }
 
-const KINDS: [(Kind, &str); 5] = [
+const KINDS: [(Kind, &str); 6] = [
+    (Kind::Action, "action"),
     (Kind::Folder, "folder"),
     (Kind::File, "file"),
     (Kind::Link, "link"),
@@ -52,6 +53,7 @@ impl Item {
             return BUILTINS[n - 1].1.to_string();
         }
         match self.kind {
+            Kind::Action => crate::actions::find(&self.path).map_or("Действие", |a| a.1).to_string(),
             Kind::Group => "Группа".to_string(),
             Kind::Link => {
                 let host = self.path.split("://").nth(1).unwrap_or(&self.path).split('/').next().unwrap_or("");
@@ -118,7 +120,7 @@ pub fn from_text(text: &str) -> Vec<Item> {
         let mut item = Item::new(kind, p[2]);
         item.icon = p[3].into();
         item.name = p[4].into();
-        item.style = p[5].parse().unwrap_or(0).min(2);
+        item.style = p[5].parse().unwrap_or(0).min(3);
         if p[0] == "0" {
             if list.len() < MAX_ITEMS {
                 list.push(item);
@@ -152,6 +154,8 @@ mod tests {
         g.children.push(Item::new(Kind::Link, "https://www.youtube.com/x"));
         let mut v = defaults();
         v.push(g);
+        v.push(Item::new(Kind::Group, "discord"));
+        v.push(Item::new(Kind::Action, "lock"));
         assert_eq!(from_text(&to_text(&v)), v);
         assert_eq!(v[4].children[0].title(), "youtube.com");
     }

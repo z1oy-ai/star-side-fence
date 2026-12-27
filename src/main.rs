@@ -2,12 +2,17 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod config;
+mod actions;
 mod draw;
+mod glass;
+mod sources;
 mod folder_ui;
 mod glyphs;
 mod group_ui;
 mod items;
 mod ui;
+#[cfg(windows)]
+mod discord;
 #[cfg(windows)]
 mod folder;
 #[cfg(windows)]
@@ -41,7 +46,7 @@ fn main() {
             hover[i] = 1.0;
         }
         let faces: Vec<draw::Face> = (0..5).map(draw::Face::Glyph).collect();
-        draw::render(S, &draw::Frame { round: 1.0, dock: None, faces: &faces, t, anim, dark, spin: true, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None })
+        draw::render(S, &draw::Frame { glass: None, drop: None, round: 1.0, dock: None, faces: &faces, t, anim, dark, spin: true, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None })
     };
     let canvas = |w: u32, h: u32| {
         let mut bg = Pixmap::new(w, h).unwrap();
@@ -112,7 +117,7 @@ fn main() {
     list.push(items::Item::new(items::Kind::Folder, "D:\\Игры"));
 
     let shot = |name: &str, dark: bool, tab: usize, view: ui::View, hv: Option<ui::Hit>| {
-        let st = ui::State { tab, view, scroll: 0, items: &list, editing: None, drag: None };
+        let st = ui::State { tab, view, scroll: 0, items: &list, editing: None, drag: None, status: "Готово: серверов — 12." };
         ui::render(ui::W, ui::H, 1.25, dark, &cfg, &st, &[], hv, &fonts).save_png(format!("docs/{name}.png")).unwrap();
     };
     shot("settings-dark", true, 0, ui::View::Main, Some(ui::Hit::Close));
@@ -129,7 +134,7 @@ fn main() {
             .collect()
     };
     let menus: Vec<Pixmap> = (0..3)
-        .map(|style| group_ui::render(1.5, 1.0, style, &fonts, &group_ui::Picture::Glyph(6), &cells(), (0.0, 1.0), 1.0, false))
+        .map(|style| group_ui::render(1.5, 1.0, style, &fonts, &group_ui::Picture::Glyph(6), &cells(), (0.0, 1.0), 1.0, false, None, (false, false)))
         .collect();
     let (mw, mh) = (menus[0].width(), menus[0].height());
     let mut all = Pixmap::new(mw + 60, mh * 3 + 60).unwrap();
@@ -138,6 +143,36 @@ fn main() {
         all.draw_pixmap(30, 30 + (i as u32 * mh) as i32, m.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
     all.save_png("docs/groups.png").unwrap();
+
+    // три стекла поверх пёстрого фона
+    let (gw, gh) = (900u32, 560u32);
+    let mut scene = canvas(gw, gh);
+    for i in 0..40u32 {
+        let col = [[236, 120, 70], [70, 190, 170], [245, 205, 90], [150, 100, 230], [235, 235, 240]][(i % 5) as usize];
+        let (cx, cy) = (((i * 197) % gw) as f32, ((i * 131) % gh) as f32);
+        draw::fill(&mut scene, &draw::circle(cx, cy, 14.0 + (i % 6) as f32 * 9.0), &draw::solid(col[0], col[1], col[2], 220), Transform::identity());
+    }
+    for i in 0..30 {
+        draw::fill(&mut scene, &draw::rrect(i as f32 * 31.0, 0.0, 6.0, gh as f32, 3.0), &draw::solid(20, 20, 40, 130), Transform::identity());
+    }
+    let mut shot = scene.clone();
+    let faces: Vec<draw::Face> = (0..5).map(draw::Face::Glyph).collect();
+    for (n, material) in [1usize, 2, 3].into_iter().enumerate() {
+        let (pw, ph) = draw::size(1.5, 5, 74.0);
+        let x = 110 + n as i32 * 270;
+        let y = (gh as i32 - ph as i32) / 2 + 10;
+        let mut back = Pixmap::new(pw, ph).unwrap();
+        back.draw_pixmap(-x, -y, scene.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        let g = glass::Glass { material, blur: 0.5, tint: 0.3, refract: 0.8, dark: true };
+        let mut hover = [0.0; draw::MAX];
+        hover[2] = 1.0;
+        let (_, cy) = draw::center(2, 74.0);
+        let drop = draw::Drop { x: draw::PAD + draw::W / 2.0, y: cy + 8.0, stretch: 12.0, alpha: 1.0 };
+        let f = draw::Frame { glass: Some((g, &back)), drop: Some(drop), round: 1.0, dock: None, faces: &faces, t: 1.0, anim: Anim::Smooth, dark: true, spin: true, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None };
+        shot.draw_pixmap(x, y, draw::render(1.5, &f).as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    }
+    shot.save_png("docs/glass.png").unwrap();
+    shot_fx(&list, &fonts);
 
     // панель у края экрана: тёмная и светлая, со скруглением и без
     let faces: Vec<draw::Face> = (0..5).map(draw::Face::Glyph).collect();
@@ -150,7 +185,7 @@ fn main() {
     for (side, dark, round, x) in shots {
         let mut hover = [0.0; draw::MAX];
         hover[2] = 1.0;
-        let f = draw::Frame { round, dock: side, faces: &faces, t: 1.0, anim: Anim::Smooth, dark, spin: true, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None };
+        let f = draw::Frame { glass: None, drop: None, round, dock: side, faces: &faces, t: 1.0, anim: Anim::Smooth, dark, spin: true, zoom: 0.14, step: 74.0, opacity: 1.0, hover, pressed: None };
         dock.draw_pixmap(x, 20, draw::render(1.5, &f).as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
     let tip = group_ui::tooltip(1.5, &fonts, true, "Discord", true);
@@ -161,4 +196,21 @@ fn main() {
     let entry = |name: &str, dir| folder_ui::Entry { name: name.into(), dir, icon: None };
     let list = [entry("Моды", true), entry("Скриншоты", true), entry("заметки.txt", false), entry("очень длинное название файла для проверки обрезки.docx", false)];
     folder_ui::render(1.25, true, &fonts, "Игры", true, &list, 0, folder_ui::Hit::Row(1)).save_png("docs/folder.png").unwrap();
+}
+
+/// Вкладка «Стекло» и редактор группы Discord.
+#[cfg(not(windows))]
+fn shot_fx(list: &[items::Item], fonts: &ui::Fonts) {
+    let cfg = config::Config { glass: 2, ..Default::default() };
+    let mut with = list.to_vec();
+    let mut g = items::Item::new(items::Kind::Group, "discord");
+    g.name = "Discord".into();
+    g.icon = "glyph:3".into();
+    g.style = 3;
+    with.push(g);
+    let n = with.len() - 1;
+    for (name, tab, view) in [("settings-glass", 2, ui::View::Main), ("settings-discord", 1, ui::View::Group(n))] {
+        let st = ui::State { tab, view, scroll: 0, items: &with, editing: None, drag: None, status: "Готово: серверов — 12." };
+        ui::render(ui::W, ui::H, 1.25, true, &cfg, &st, &[], None, fonts).save_png(format!("docs/{name}.png")).unwrap();
+    }
 }

@@ -1,5 +1,7 @@
 //! Окно настроек: без системной рамки, всё рисуется в `ui`.
 use crate::config::Slider;
+use crate::actions::ACTIONS;
+use crate::discord;
 use crate::items::{self, Item, Kind, BUILTINS};
 use crate::ui::{self, Addr, Hit, View};
 use crate::win::{self, wide};
@@ -60,6 +62,7 @@ pub fn with_fonts(f: impl FnOnce(&ui::Fonts)) {
 fn with_state<R>(f: impl FnOnce(&ui::State) -> R) -> R {
     let items = win::items();
     let editing = EDITING.with_borrow(|e| e.clone());
+    let status = discord::status();
     f(&ui::State {
         tab: TAB.get(),
         view: VIEW.get(),
@@ -67,6 +70,7 @@ fn with_state<R>(f: impl FnOnce(&ui::State) -> R) -> R {
         items: &items,
         editing: editing.as_ref().map(|(a, t)| (*a, t.as_str())),
         drag: MOVING.get(),
+        status: &status,
     })
 }
 
@@ -274,11 +278,27 @@ unsafe fn click(hwnd: HWND, hit: Hit) {
         }
         Hit::NewGroup => {
             let index = win::items().len();
-            let mut group = Item::new(Kind::Group, "");
-            group.icon = "glyph:23".into();
-            add(group);
-            if win::items().len() > index {
-                go(View::Group(index));
+            if let Some(group) = win::choose_group(hwnd) {
+                add(group);
+                if win::items().len() > index {
+                    go(View::Group(index));
+                }
+            }
+        }
+        Hit::Portal => {
+            win::run_verb("open", "https://discord.com/developers/applications", "");
+        }
+        Hit::CopyRedirect => shell::copy_text(hwnd, discord::REDIRECT),
+        Hit::PasteId => {
+            discord::set_client_id(&shell::clipboard_text(hwnd).unwrap_or_default());
+        }
+        Hit::Connect => discord::connect(),
+        Hit::Unhide => {
+            if let View::Group(g) = VIEW.get() {
+                if let Some(source) = win::items().get(g).map(|i| i.path.clone()) {
+                    win::unhide(&source);
+                    go(View::Group(g));
+                }
             }
         }
         Hit::AddFile => {
@@ -300,9 +320,12 @@ unsafe fn click(hwnd: HWND, hit: Hit) {
             }
         },
         Hit::AddBuiltin => {
-            let list: Vec<(usize, &str)> = BUILTINS.to_vec();
+            let mut list: Vec<(usize, &str)> = BUILTINS.to_vec();
+            list.extend(ACTIONS.iter().enumerate().map(|(i, a)| (100 + i, a.1)));
             let n = win::popup(hwnd, &list);
-            if n != 0 {
+            if n >= 100 {
+                add(Item::new(Kind::Action, ACTIONS[n - 100].0));
+            } else if n != 0 {
                 add(Item::new(Kind::Builtin, n.to_string()));
             }
         }
@@ -343,7 +366,7 @@ unsafe fn click(hwnd: HWND, hit: Hit) {
             let cfg = crate::config::Config { in_app: win::config().in_app, ..Default::default() };
             win::set_config(cfg, true);
         }
-        Hit::Theme(_) | Hit::Anim(_) | Hit::Spin | Hit::Mode(_) | Hit::Dock(_) => {
+        Hit::Theme(_) | Hit::Anim(_) | Hit::Spin | Hit::Mode(_) | Hit::Dock(_) | Hit::Material(_) => {
             let mut cfg = win::config();
             ui::apply(&mut cfg, hit);
             win::set_config(cfg, true);

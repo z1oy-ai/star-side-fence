@@ -9,9 +9,14 @@ pub const THEMES: [Theme; 3] = [Theme::Dark, Theme::Light, Theme::System];
 pub const ANIMS: [Anim; 4] = [Anim::Smooth, Anim::Spring, Anim::Cascade, Anim::Off];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Slider { Speed, Size, Spacing, Opacity, Zoom, Round }
+pub enum Slider { Speed, Size, Spacing, Opacity, Zoom, Round, Blur, Tint, Refract, Magnet }
 
-pub const SLIDERS: [Slider; 6] = [Slider::Speed, Slider::Size, Slider::Spacing, Slider::Opacity, Slider::Zoom, Slider::Round];
+pub const LOOK: [Slider; 6] = [Slider::Speed, Slider::Size, Slider::Spacing, Slider::Opacity, Slider::Zoom, Slider::Round];
+pub const EFFECTS: [Slider; 4] = [Slider::Blur, Slider::Tint, Slider::Refract, Slider::Magnet];
+pub const SLIDERS: [Slider; 10] = [
+    Slider::Speed, Slider::Size, Slider::Spacing, Slider::Opacity, Slider::Zoom, Slider::Round,
+    Slider::Blur, Slider::Tint, Slider::Refract, Slider::Magnet,
+];
 
 impl Slider {
     /// (минимум, максимум, шаг)
@@ -23,6 +28,7 @@ impl Slider {
             Slider::Opacity => (40.0, 100.0, 5.0),
             Slider::Zoom => (0.0, 30.0, 1.0),
             Slider::Round => (0.0, 100.0, 5.0),
+            Slider::Blur | Slider::Tint | Slider::Refract | Slider::Magnet => (0.0, 100.0, 5.0),
         }
     }
 
@@ -39,6 +45,10 @@ impl Slider {
             Slider::Opacity => "opacity",
             Slider::Zoom => "zoom",
             Slider::Round => "round",
+            Slider::Blur => "blur",
+            Slider::Tint => "tint",
+            Slider::Refract => "refract",
+            Slider::Magnet => "magnet",
         }
     }
 }
@@ -50,6 +60,11 @@ pub struct Config {
     pub spin: bool,
     pub dock: bool,   // стиль «у края экрана»
     pub round: f32,   // скругление, %
+    pub glass: usize, // 0 градиент, 1 матовое, 2 прозрачное, 3 размытие
+    pub blur: f32,
+    pub tint: f32,
+    pub refract: f32,
+    pub magnet: f32,  // насколько панель тянется к курсору, %
     pub in_app: bool, // открывать папки окошком приложения
     pub speed: f32,   // множитель, 1.0 — обычная
     pub size: f32,    // %
@@ -67,6 +82,11 @@ impl Default for Config {
             in_app: false,
             dock: false,
             round: 100.0,
+            glass: 0,
+            blur: 50.0,
+            tint: 30.0,
+            refract: 60.0,
+            magnet: 40.0,
             speed: 1.0,
             size: 100.0,
             spacing: 74.0,
@@ -90,6 +110,10 @@ impl Config {
             Slider::Opacity => self.opacity,
             Slider::Zoom => self.zoom,
             Slider::Round => self.round,
+            Slider::Blur => self.blur,
+            Slider::Tint => self.tint,
+            Slider::Refract => self.refract,
+            Slider::Magnet => self.magnet,
         }
     }
 
@@ -102,6 +126,10 @@ impl Config {
             Slider::Opacity => self.opacity = v,
             Slider::Zoom => self.zoom = v,
             Slider::Round => self.round = v,
+            Slider::Blur => self.blur = v,
+            Slider::Tint => self.tint = v,
+            Slider::Refract => self.refract = v,
+            Slider::Magnet => self.magnet = v,
         }
     }
 
@@ -112,6 +140,7 @@ impl Config {
             "theme={theme}\nanim={anim}\nspin={}\nin_app={}\ndock={}\n",
             self.spin as u8, self.in_app as u8, self.dock as u8
         );
+        out += &format!("glass={}\n", self.glass);
         for s in SLIDERS {
             out += &format!("{}={}\n", s.key(), self.get(s));
         }
@@ -131,6 +160,7 @@ impl Config {
                 "spin" => c.spin = v != 0.0,
                 "in_app" => c.in_app = v != 0.0,
                 "dock" => c.dock = v != 0.0,
+                "glass" => c.glass = (v as usize).min(3),
                 _ => {
                     if let Some(s) = SLIDERS.into_iter().find(|s| s.key() == key) {
                         c.set(s, v);

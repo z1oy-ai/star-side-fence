@@ -1,6 +1,8 @@
 use crate::config::{Anim, Config, Theme};
 use crate::items::{self, Item, Kind};
 use crate::ui::View;
+use crate::glass::Glass;
+use crate::{actions, discord, sources};
 use crate::{draw, folder, group, settings, shell, tip};
 use std::rc::Rc;
 use std::cell::{Cell, RefCell};
@@ -19,6 +21,8 @@ use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, ShellExecuteW, 
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const TIMER: usize = 1;
+const TIMER_FX: usize = 2; // прилипание, капля и «живое» стекло
+const WM_LISTS: u32 = WM_APP + 1; // обновились списки Discord/Steam
 const BASE_SIZE: f32 = 0.75; // «100%» на ползунке
 
 #[derive(Default)]
@@ -32,17 +36,23 @@ struct State {
     drag_from: Option<(POINT, POINT)>, // курсор и окно в момент нажатия
     dragged: bool,
     tick: Option<Instant>, // идёт анимация
+    pull: (f32, f32),      // сдвиг окна к курсору, пиксели
+    drop: draw::Drop,
+    speed: f32,            // скорость капли
+    seen: u64,             // отпечаток снимка под окном
 }
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
     static CONFIG: Cell<Option<Config>> = const { Cell::new(None) };
     static PANEL: Cell<isize> = const { Cell::new(0) };
+    static BASE: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // место без прилипания
+    static GLASS_OK: Cell<bool> = const { Cell::new(true) };
     static DOCK_LEFT: Cell<bool> = const { Cell::new(true) };
     static ITEMS: RefCell<Option<Rc<Vec<Loaded>>>> = const { RefCell::new(None) };
 }
 
-fn data_file(name: &str) -> Option<std::path::PathBuf> {
+pub fn data_file(name: &str) -> Option<std::path::PathBuf> {
     std::env::var_os("APPDATA").map(|d| std::path::Path::new(&d).join(name))
 }
 
@@ -62,9 +72,131 @@ fn load(item: Item) -> Loaded {
         }
         _ => None,
     });
-    let children = item.children.iter().cloned().map(load).collect();
+    let list = if item.kind == Kind::Group && !item.path.is_empty() {
+        source_items(&item.path)
+    } else {
+        item.children.clone()
+    };
+    let children = list.into_iter().map(load).collect();
     Loaded { item, image, children }
 }
+
+fn read(name: &str) -> String {
+    data_file(name).and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default()
+}
+
+fn hidden(source: &str) -> Vec<String> {
+    read(&format!("sidebar_{source}_hidden.txt")).lines().map(str::to_string).collect()
+}
+
+fn write(name: &str, text: &str) {
+    if let Some(f) = data_file(name) {
+        let _ = std::fs::write(f, text);
+    }
+}
+
+/// Установленные игры из всех библиотек Steam.
+fn steam_games() -> Vec<sources::Entry> {
+    let key = wide("Software\\Valve\\Steam");
+    let value = wide("SteamPath");
+    let mut buf = [0u16; 260];
+    let mut size = size_of_val(&buf) as u32;
+    let ok = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as *mut _, &mut size)
+    };
+    if ok != 0 {
+        return Vec::new();
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(0);
+    let root = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..end]));
+    let libs = std::fs::read_to_string(root.join("steamapps/libraryfolders.vdf")).unwrap_or_default();
+    let mut dirs: Vec<std::path::PathBuf> = sources::vdf(&libs, "path").into_iter().map(Into::into).collect();
+    if dirs.is_empty() {
+        dirs.push(root);
+    }
+    let mut games = Vec::new();
+    for dir in dirs {
+        for file in std::fs::read_dir(dir.join("steamapps")).into_iter().flatten().flatten() {
+            if !file.file_name().to_string_lossy().starts_with("appmanifest_") {
+                continue;
+            }
+            let text = std::fs::read_to_string(file.path()).unwrap_or_default();
+            let first = |k| sources::vdf(&text, k).into_iter().next();
+            if let (Some(id), Some(name)) = (first("appid"), first("name")) {
+                // служебный пакет, а не игра
+                if id != "228980" && id.bytes().all(|b| b.is_ascii_digit()) {
+                    games.push(sources::Entry { id, name, icon: String::new() });
+                }
+            }
+        }
+    }
+    games.sort_by_key(|g| g.name.to_lowercase());
+    games.dedup_by(|a, b| a.id == b.id);
+    games
+}
+
+/// Список источника в порядке пользователя.
+fn entries(source: &str) -> Vec<sources::Entry> {
+    let mut list = match source {
+        "steam" => steam_games(),
+        _ => sources::from_text(&read("sidebar_discord.tsv")),
+    };
+    let order: Vec<String> = read(&format!("sidebar_{source}_first.txt")).lines().map(str::to_string).collect();
+    list.sort_by_key(|e| order.iter().position(|id| *id == e.id).unwrap_or(usize::MAX));
+    list
+}
+
+fn source_items(source: &str) -> Vec<Item> {
+    sources::items(source, &entries(source), &hidden(source))
+}
+
+fn known(source: &str) -> bool {
+    sources::SOURCES.iter().any(|s| s.0 == source)
+}
+
+pub fn move_first(source: &str, id: &str) {
+    if !known(source) {
+        return;
+    }
+    let name = format!("sidebar_{source}_first.txt");
+    let mut order: Vec<String> = read(&name).lines().filter(|l| *l != id).map(str::to_string).collect();
+    order.insert(0, id.to_string());
+    write(&name, &order.join("\n"));
+    reload();
+}
+
+pub fn hide_entry(source: &str, id: &str) {
+    if !known(source) {
+        return;
+    }
+    let mut list = hidden(source);
+    list.push(id.to_string());
+    write(&format!("sidebar_{source}_hidden.txt"), &list.join("\n"));
+    reload();
+}
+
+pub fn unhide(source: &str) {
+    if known(source) {
+        write(&format!("sidebar_{source}_hidden.txt"), "");
+        reload();
+    }
+}
+
+/// Перечитать кнопки и списки с диска.
+pub fn reload() {
+    let list = items();
+    set_items(list);
+}
+
+/// Из любого потока: сказать окну, что списки обновились.
+pub fn notify() {
+    let hwnd = NOTIFY.load(std::sync::atomic::Ordering::SeqCst) as HWND;
+    if !hwnd.is_null() {
+        discord::post(hwnd, WM_LISTS);
+    }
+}
+
+static NOTIFY: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 pub fn loaded() -> Rc<Vec<Loaded>> {
     if let Some(v) = ITEMS.with_borrow(|v| v.clone()) {
@@ -142,12 +274,158 @@ pub fn set_config(c: Config, save: bool) {
         st.scale = panel_scale(hwnd);
         let mut r: RECT = std::mem::zeroed();
         GetWindowRect(hwnd, &mut r);
-        let (x, y) = clamp(r.left, r.top, st.scale);
+        let base = BASE.get();
+        let (x, y) = clamp(base.0, base.1, st.scale);
+        st.pull = (0.0, 0.0);
+        apply_glass(hwnd, &c);
         repaint(hwnd, st);
-        (x != r.left || y != r.top).then_some((x, y))
+        Some((x, y))
     });
     if let Some((x, y)) = target {
-        unsafe { SetWindowPos(hwnd, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+        unsafe { place(hwnd, x, y) };
+    }
+}
+
+unsafe fn move_window(hwnd: HWND, x: i32, y: i32) {
+    SetWindowPos(hwnd, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+/// Ставит панель на место (без сдвига к курсору).
+unsafe fn place(hwnd: HWND, x: i32, y: i32) {
+    BASE.set((x, y));
+    move_window(hwnd, x, y);
+}
+
+pub fn glass_of(c: &Config) -> Glass {
+    Glass { material: c.glass, blur: c.blur / 100.0, tint: c.tint / 100.0, refract: c.refract / 100.0, dark: is_dark(c) }
+}
+
+/// Стеклу нужно видеть, что под панелью, — поэтому окно исключается из захвата экрана.
+unsafe fn apply_glass(hwnd: HWND, c: &Config) {
+    let want = if c.glass > 0 { 0x11 } else { 0 }; // WDA_EXCLUDEFROMCAPTURE
+    let ok = SetWindowDisplayAffinity(hwnd, want) != 0;
+    GLASS_OK.set(ok || c.glass == 0);
+}
+
+/// Снимок прямоугольника экрана.
+pub unsafe fn capture(x: i32, y: i32, w: i32, h: i32) -> Option<tiny_skia::Pixmap> {
+    let mut out = tiny_skia::Pixmap::new(w as u32, h as u32)?;
+    let screen = GetDC(null_mut());
+    let (mem, bmp, old) = match bitmap(&out) {
+        Some(v) => v,
+        None => {
+            ReleaseDC(null_mut(), screen);
+            return None;
+        }
+    };
+    let mut ds: DIBSECTION = std::mem::zeroed();
+    let ok = BitBlt(mem, 0, 0, w, h, screen, x, y, SRCCOPY) != 0
+        && GetObjectW(bmp, size_of::<DIBSECTION>() as i32, &mut ds as *mut _ as *mut _) != 0;
+    if ok {
+        GdiFlush();
+        let src = std::slice::from_raw_parts(ds.dsBm.bmBits as *const u8, (w * h * 4) as usize);
+        for (d, s) in out.data_mut().chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            d.copy_from_slice(&[s[2], s[1], s[0], 255]);
+        }
+    }
+    SelectObject(mem, old);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    ReleaseDC(null_mut(), screen);
+    ok.then_some(out)
+}
+
+/// Снимок под панелью, если включено стекло.
+unsafe fn backdrop(hwnd: HWND, scale: f32) -> Option<tiny_skia::Pixmap> {
+    let c = config();
+    if c.glass == 0 || !GLASS_OK.get() {
+        return None;
+    }
+    let mut r: RECT = std::mem::zeroed();
+    GetWindowRect(hwnd, &mut r);
+    let (w, h) = draw::size(scale, count(), c.spacing);
+    capture(r.left, r.top, w as i32, h as i32)
+}
+
+fn fingerprint(pm: &tiny_skia::Pixmap) -> u64 {
+    pm.data().iter().step_by(13).fold(0xcbf29ce484222325, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+}
+
+/// Такт эффектов: тянемся к курсору, двигаем каплю, следим за фоном.
+unsafe fn effects(hwnd: HWND) {
+    let c = config();
+    let mut cur = POINT { x: 0, y: 0 };
+    GetCursorPos(&mut cur);
+    let base = BASE.get();
+    let next = STATE.with_borrow_mut(|st| {
+        if st.drag_from.is_some() {
+            return None;
+        }
+        let s = st.scale;
+        let k = c.magnet / 100.0;
+        // ближайшая к курсору точка панели
+        let left = base.0 as f32 + draw::PAD * s;
+        let right = left + draw::W * s;
+        let top = base.1 as f32 + draw::PAD * s;
+        let bottom = top + draw::height(st.t, c.anim, c.spin, count(), c.spacing) * s;
+        let (px, py) = (cur.x as f32, cur.y as f32);
+        let (nx, ny) = (px.clamp(left, right), py.clamp(top, bottom));
+        let near = ((px - nx).powi(2) + (py - ny).powi(2)).sqrt() < 70.0 * s;
+        let limit = 12.0 * s * k;
+        let want = if near && k > 0.0 {
+            let x = (px - nx) * 0.3 + (nx - (left + right) / 2.0) * 0.2;
+            let y = (py - ny) * 0.3;
+            (if c.dock { 0.0 } else { (x * k * 2.0).clamp(-limit, limit) }, (y * k * 2.0).clamp(-limit, limit))
+        } else {
+            (0.0, 0.0)
+        };
+        let old = (st.pull.0.round() as i32, st.pull.1.round() as i32);
+        st.pull.0 += (want.0 - st.pull.0) * 0.28;
+        st.pull.1 += (want.1 - st.pull.1) * 0.28;
+        let now = (st.pull.0.round() as i32, st.pull.1.round() as i32);
+
+        // капля под курсором
+        let mut dirty = false;
+        let target = st.hover.filter(|&i| i > 0 && st.t >= 1.0 && k > 0.0);
+        let before = st.drop;
+        if let Some(i) = target {
+            let (cx, cy) = draw::center(i, c.spacing);
+            let lx = (px - (base.0 + now.0) as f32) / s;
+            let ly = (py - (base.1 + now.1) as f32) / s;
+            let goal = cy + (ly - cy) * 0.4 * k;
+            if st.drop.alpha < 0.05 {
+                st.drop.y = goal;
+                st.speed = 0.0;
+            }
+            st.speed = (st.speed + (goal - st.drop.y) * 0.2) * 0.68;
+            st.drop.y += st.speed;
+            st.drop.x = cx + (lx - cx) * 0.18 * k;
+            st.drop.alpha = (st.drop.alpha + 0.2).min(1.0);
+        } else {
+            st.speed *= 0.6;
+            st.drop.alpha = (st.drop.alpha - 0.15).max(0.0);
+        }
+        st.drop.stretch = (st.speed.abs() * 1.6).min(16.0);
+        if (before.y - st.drop.y).abs() > 0.1 || (before.x - st.drop.x).abs() > 0.1 || before.alpha != st.drop.alpha {
+            dirty = true;
+        }
+        Some((old != now, (base.0 + now.0, base.1 + now.1), dirty))
+    });
+    let Some((moved, to, mut dirty)) = next else { return };
+    if moved {
+        move_window(hwnd, to.0, to.1);
+        dirty |= c.glass > 0;
+    }
+    let scale = STATE.with_borrow(|st| st.scale);
+    if let Some(back) = backdrop(hwnd, scale) {
+        let print = fingerprint(&back);
+        STATE.with_borrow_mut(|st| {
+            dirty |= st.seen != print;
+            st.seen = print;
+        });
+    }
+    if dirty {
+        STATE.with_borrow(|st| repaint(hwnd, st));
     }
 }
 
@@ -240,8 +518,14 @@ pub unsafe fn launch(item: &Item, at: RECT) {
         },
         Kind::Folder if in_app && std::path::Path::new(&item.path).is_dir() => folder::toggle((&item.path).into(), at),
         Kind::Folder | Kind::File | Kind::Link => {
-            shell(&item.path);
+            // нет приложения Discord — открываем сервер в браузере
+            if !shell(&item.path) {
+                if let Some(rest) = item.path.strip_prefix("discord://-/") {
+                    shell(&format!("https://discord.com/{rest}"));
+                }
+            }
         }
+        Kind::Action => actions::run(&item.path),
         Kind::Group => {}
     }
 }
@@ -336,7 +620,10 @@ unsafe fn repaint(hwnd: HWND, st: &State) {
             }
         }
     }));
+    let back = backdrop(hwnd, st.scale);
     let pm = draw::render(st.scale, &draw::Frame {
+        glass: back.as_ref().map(|b| (glass_of(&c), b)),
+        drop: (c.magnet > 0.0).then_some(st.drop),
         round: c.round / 100.0,
         dock: c.dock.then(|| DOCK_LEFT.get()),
         faces: &faces,
@@ -426,6 +713,22 @@ unsafe fn show_tip(hwnd: HWND, hover: Option<usize>) {
     }
 }
 
+/// Меню «какую группу создать».
+pub unsafe fn choose_group(hwnd: HWND) -> Option<Item> {
+    let n = popup(hwnd, &[(1, "Пустая группа"), (2, "Серверы Discord"), (3, "Игры Steam")]);
+    let (source, name, icon) = match n {
+        1 => ("", "", "glyph:23"),
+        2 => ("discord", "Discord", "glyph:3"),
+        3 => ("steam", "Steam", "glyph:9"),
+        _ => return None,
+    };
+    let mut g = Item::new(Kind::Group, source);
+    g.name = name.into();
+    g.icon = icon.into();
+    g.style = 3;
+    Some(g)
+}
+
 unsafe fn star_menu(hwnd: HWND) {
     let mut list = vec![(1, "Настройки")];
     if loaded().len() < items::MAX_ITEMS {
@@ -435,11 +738,11 @@ unsafe fn star_menu(hwnd: HWND) {
     match popup(hwnd, &list) {
         1 => settings::open(),
         2 => {
-            let index = loaded().len();
-            let mut g = Item::new(Kind::Group, "");
-            g.icon = "glyph:23".into();
-            add_item(g);
-            settings::open_group(index);
+            if let Some(g) = choose_group(hwnd) {
+                let index = loaded().len();
+                add_item(g);
+                settings::open_group(index);
+            }
         }
         3 => {
             if let Some(path) = shell::pick_folder(hwnd) {
@@ -466,6 +769,7 @@ unsafe fn item_menu(hwnd: HWND, n: usize) {
         (Kind::Group, _) => vec![(2, "Настроить группу")],
         (Kind::File, _) => vec![admin, (3, "Показать в проводнике")],
         (Kind::Folder, _) => vec![(3, "Показать в проводнике")],
+        (_, Some(2)) => vec![(7, "Сделать меню серверов")],
         (_, Some(3)) => vec![admin],
         (_, Some(4)) => vec![admin, (4, "Настройки")],
         _ => vec![],
@@ -491,6 +795,15 @@ unsafe fn item_menu(hwnd: HWND, n: usize) {
             list.remove(n);
             set_items(list);
         }
+        7 => {
+            let mut g = Item::new(Kind::Group, "discord");
+            g.name = "Discord".into();
+            g.icon = "glyph:3".into();
+            g.style = 3;
+            list[n] = g;
+            set_items(list);
+            settings::open_group(n);
+        }
         _ => {}
     }
 }
@@ -503,10 +816,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let mut rect: RECT = std::mem::zeroed();
             GetCursorPos(&mut cursor);
             GetWindowRect(hwnd, &mut rect);
+            let base = BASE.get();
             SetCapture(hwnd);
             STATE.with_borrow_mut(|st| {
                 st.pressed = button_at(st, lp);
-                st.drag_from = Some((cursor, POINT { x: rect.left, y: rect.top }));
+                st.drag_from = Some((cursor, POINT { x: base.0, y: base.1 }));
                 st.dragged = false;
                 repaint(hwnd, st);
             });
@@ -532,6 +846,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         tip::hide();
                         let was = DOCK_LEFT.get();
                         let to = clamp(win.x + dx, win.y + dy, st.scale);
+                        st.pull = (0.0, 0.0);
                         if was != DOCK_LEFT.get() {
                             repaint(hwnd, st);
                         }
@@ -547,7 +862,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 None
             });
             if let Some((x, y)) = target {
-                SetWindowPos(hwnd, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                place(hwnd, x, y);
+                if config().glass > 0 {
+                    STATE.with_borrow(|st| repaint(hwnd, st));
+                }
             }
             if let Some(hover) = return_tip {
                 show_tip(hwnd, hover);
@@ -570,10 +888,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             ReleaseCapture();
             tip::hide();
             if dragged {
-                let mut rect: RECT = std::mem::zeroed();
-                GetWindowRect(hwnd, &mut rect);
+                let base = BASE.get();
                 if let Some(f) = pos_file() {
-                    let _ = std::fs::write(f, format!("{} {}", rect.left, rect.top));
+                    let _ = std::fs::write(f, format!("{} {}", base.0, base.1));
                 }
             }
             match clicked {
@@ -604,6 +921,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 st.hover = None;
                 animate(hwnd, st);
             });
+            0
+        }
+        WM_TIMER if wp == TIMER_FX => {
+            effects(hwnd);
+            0
+        }
+        WM_LISTS => {
+            reload();
             0
         }
         WM_TIMER => {
@@ -703,14 +1028,17 @@ pub fn run() {
             (16, (GetSystemMetrics(SM_CYSCREEN) - h) / 2)
         });
         let (x, y) = clamp(x, y, scale);
-        SetWindowPos(hwnd, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        place(hwnd, x, y);
         let scale = panel_scale(hwnd); // мог смениться монитор
+        apply_glass(hwnd, &config());
         STATE.with_borrow_mut(|st| {
             st.scale = scale;
             repaint(hwnd, st);
         });
         PANEL.set(hwnd as isize);
+        NOTIFY.store(hwnd as isize, std::sync::atomic::Ordering::SeqCst);
         DragAcceptFiles(hwnd, 1);
+        SetTimer(hwnd, TIMER_FX, 25, None);
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 
         let mut msg: MSG = std::mem::zeroed();

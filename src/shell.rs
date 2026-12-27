@@ -274,3 +274,15 @@ pub fn clipboard_link(owner: HWND) -> Option<String> {
         Some(format!("https://{t}"))
     }
 }
+
+pub fn copy_text(owner: HWND, text: &str) {
+    const CF_UNICODETEXT: u32 = 13;
+    let bytes: Vec<u8> = wide(text).iter().flat_map(|c| c.to_le_bytes()).collect();
+    unsafe {
+        if OpenClipboard(owner) != 0 {
+            EmptyClipboard();
+            SetClipboardData(CF_UNICODETEXT, global(&bytes));
+            CloseClipboard();
+        }
+    }
+}

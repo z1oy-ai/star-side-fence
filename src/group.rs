@@ -24,6 +24,8 @@ struct State {
     hover: Option<usize>,
     glow: (f32, f32),
     tick: Instant,
+    scroll: usize,
+    back: Option<tiny_skia::Pixmap>, // снимок под окном для «стекла»
 }
 
 thread_local! {
@@ -53,7 +55,8 @@ pub unsafe fn toggle(index: usize, anchor: RECT) {
     }
     let all = win::loaded();
     let Some(group) = all.get(index) else { return };
-    let cells = group.children.len() + 1; // последняя ячейка — «добавить»
+    let cells = (group.children.len() + 1).min(view::VISIBLE); // последняя — «добавить»
+    let glassy = group.item.style == 3;
 
     let instance = GetModuleHandleW(null());
     let class = wide("SidebarGroup");
@@ -86,7 +89,10 @@ pub unsafe fn toggle(index: usize, anchor: RECT) {
     let x = if from_right { anchor.left - w } else { anchor.right }.max(work.left);
     let y = ((anchor.top + anchor.bottom - h) / 2).min(work.bottom - h).max(work.top);
 
-    STATE.set(Some(State { index, all: all.clone(), scale, from_right, open: 0.0, hover: None, glow: (0.0, 0.0), tick: Instant::now() }));
+    // окно ещё не показано, поэтому под ним видно только чужое
+    let (pw, ph) = (((full) * scale).round() as i32, ((view::H + view::PAD * 2.0) * scale).round() as i32);
+    let back = if glassy { win::capture(x, y, pw, ph) } else { None };
+    STATE.set(Some(State { index, all: all.clone(), scale, from_right, open: 0.0, hover: None, glow: (0.0, 0.0), tick: Instant::now(), scroll: 0, back }));
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE);
     repaint(hwnd);
     ShowWindow(hwnd, SW_SHOW);
@@ -103,9 +109,12 @@ unsafe fn repaint(hwnd: HWND) {
                 Some(img) => Picture::Image(img),
                 None => Picture::Glyph(group.item.glyph().unwrap_or(23)),
             };
+            let (skip, take) = window(group, s.scroll);
             let mut cells: Vec<Cell> = group
                 .children
                 .iter()
+                .skip(skip)
+                .take(take)
                 .map(|c| Cell {
                     picture: match &c.image {
                         Some(img) => Picture::Image(img),
@@ -114,15 +123,29 @@ unsafe fn repaint(hwnd: HWND) {
                     label: c.item.title(),
                 })
                 .collect();
-            cells.push(Cell { picture: Picture::Glyph(2), label: "Добавить".into() });
-            let pm = view::render(s.scale, win::config().round / 100.0, group.item.style, fonts, &lead, &cells, s.glow, s.open, s.from_right);
+            let tail = if group.item.path.is_empty() { (2, "Добавить") } else { (7, "Настроить") };
+            cells.push(Cell { picture: Picture::Glyph(tail.0), label: tail.1.into() });
+            let c = win::config();
+            let glass = s.back.as_ref().map(|b| {
+                let mut g = win::glass_of(&c);
+                g.material = g.material.max(1);
+                (g, b)
+            });
+            let more = (skip > 0, skip + take < group.children.len());
+            let pm = view::render(s.scale, win::config().round / 100.0, group.item.style, fonts, &lead, &cells, s.glow, s.open, s.from_right, glass, more);
             win::present(hwnd, &pm);
         });
     });
 }
 
+/// Какие пункты сейчас видны: (пропустить, взять).
+fn window(group: &Loaded, scroll: usize) -> (usize, usize) {
+    let take = group.children.len().min(view::VISIBLE - 1);
+    (scroll.min(group.children.len() - take), take)
+}
+
 fn under(s: &State, lp: LPARAM) -> Hit {
-    let n = s.all.get(s.index).map_or(0, |g| g.children.len() + 1);
+    let n = s.all.get(s.index).map_or(0, |g| window(g, s.scroll).1 + 1);
     let x = (lp & 0xffff) as i16 as f32 / s.scale;
     let y = ((lp >> 16) & 0xffff) as i16 as f32 / s.scale;
     view::hit(n, x, y)
@@ -199,29 +222,77 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_LBUTTONUP => {
             let found = STATE.with_borrow(|s| {
                 let s = s.as_ref()?;
-                Some((under(s, lp), s.index, s.all.get(s.index)?.children.len(), s.all.clone()))
+                let (skip, take) = window(s.all.get(s.index)?, s.scroll);
+                Some((under(s, lp), s.index, (skip, take), s.all.clone()))
             });
             match found {
                 Some((Hit::Lead, ..)) => close(),
                 Some((Hit::Cell(i), group, n, all)) => {
-                    if i == n {
+                    if i == n.1 {
                         close();
                         settings::open_group(group);
                     } else {
                         let rect = cell_rect(hwnd, i);
                         close();
-                        win::launch(&all[group].children[i].item, rect);
+                        win::launch(&all[group].children[n.0 + i].item, rect);
                     }
                 }
                 _ => {}
             }
             0
         }
+        WM_MOUSEWHEEL => {
+            let up = (((wp >> 16) & 0xffff) as i16) > 0;
+            STATE.with_borrow_mut(|s| {
+                if let Some(s) = s {
+                    if let Some(g) = s.all.get(s.index) {
+                        let (now, take) = window(g, s.scroll);
+                        let max = g.children.len() - take;
+                        s.scroll = if up { now.saturating_sub(1) } else { (now + 1).min(max) };
+                    }
+                }
+            });
+            repaint(hwnd);
+            0
+        }
         WM_RBUTTONUP => {
-            if let Some(index) = STATE.with_borrow(|s| s.as_ref().map(|s| s.index)) {
-                if win::popup(hwnd, &[(1, "Настроить группу")]) == 1 {
-                    close();
-                    settings::open_group(index);
+            let found = STATE.with_borrow(|s| {
+                let s = s.as_ref()?;
+                let g = s.all.get(s.index)?;
+                let (skip, take) = window(g, s.scroll);
+                let entry = match under(s, lp) {
+                    Hit::Cell(i) if i < take && !g.item.path.is_empty() => Some(g.children[skip + i].item.path.clone()),
+                    _ => None,
+                };
+                Some((s.index, g.item.path.clone(), entry))
+            });
+            if let Some((index, source, entry)) = found {
+                match entry {
+                    // сервер или игра: id — хвост адреса
+                    Some(url) => {
+                        let id = url.rsplit('/').next().unwrap_or("").to_string();
+                        match win::popup(hwnd, &[(1, "В начало списка"), (2, "Скрыть"), (3, "Настроить группу")]) {
+                            1 => {
+                                close();
+                                win::move_first(&source, &id);
+                            }
+                            2 => {
+                                close();
+                                win::hide_entry(&source, &id);
+                            }
+                            3 => {
+                                close();
+                                settings::open_group(index);
+                            }
+                            _ => {}
+                        }
+                    }
+                    None => {
+                        if win::popup(hwnd, &[(1, "Настроить группу")]) == 1 {
+                            close();
+                            settings::open_group(index);
+                        }
+                    }
                 }
             }
             0

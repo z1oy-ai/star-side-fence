@@ -1,5 +1,6 @@
 //! Отрисовка панели. Всё в «логических» пикселях, `s` — масштаб экрана.
 use crate::config::Anim;
+use crate::glass::{self, Glass};
 use tiny_skia::*;
 
 pub const PAD: f32 = 22.0; // поле под тень и изгибы у края
@@ -249,7 +250,18 @@ fn tint(pm: &mut Pixmap, c: [u8; 3]) {
 
 const RINGS: [[u8; 3]; 4] = [[255, 122, 80], [70, 205, 180], [235, 205, 70], [130, 122, 245]];
 
+/// «Капля», которая тянется за курсором (логические координаты).
+#[derive(Clone, Copy, Default)]
+pub struct Drop {
+    pub x: f32,
+    pub y: f32,
+    pub stretch: f32,
+    pub alpha: f32,
+}
+
 pub struct Frame<'a> {
+    pub glass: Option<(Glass, &'a Pixmap)>,
+    pub drop: Option<Drop>,
     pub round: f32,         // 0..1
     pub dock: Option<bool>, // панель у края: true — левого
     pub faces: &'a [Face<'a>],
@@ -285,7 +297,15 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
     fill(&mut pm, &body, &clear, ts);
     let body_px = body.clone().transform(ts).unwrap();
 
-    if let Some(left) = f.dock {
+    if let Some((g, back)) = f.glass {
+        glass::paint(&mut pm, &body_px, back, g, s);
+        if let Some(left) = f.dock {
+            let x = if left { 0.0 } else { PAD + W };
+            if let Some(out) = Rect::from_xywh(x * s, 0.0, PAD * s, ph as f32) {
+                pm.fill_rect(out, &clear, Transform::identity(), None);
+            }
+        }
+    } else if let Some(left) = f.dock {
         let color = if f.dark { solid(9, 9, 12, 255) } else { solid(250, 249, 252, 255) };
         fill(&mut pm, &body, &color, ts);
         // за краем экрана (там может быть другой монитор) ничего не рисуем
@@ -310,10 +330,29 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
         stroke(&mut pm, &edge, &vgrad(PAD * s, (PAD + h) * s, rim_stops), 1.5 * s, Transform::identity());
     }
     // цвет значков на однотонной панели у края
-    let ink: Option<[u8; 3]> = f.dock.map(|_| if f.dark { [242, 240, 245] } else { [38, 34, 48] });
+    let flat = f.dock.is_some() || f.glass.is_some();
+    let ink: Option<[u8; 3]> = flat.then(|| if f.dark { [242, 240, 245] } else { [38, 34, 48] });
     // внутренний радиус = внешний − отступ
     let gap = W / 2.0 - BTN_R;
     let inner = ((radius - gap) / BTN_R).clamp(0.08, 1.0);
+
+    let drop = f.drop.filter(|d| d.alpha > 0.01 && f.t >= 1.0);
+    if let Some(d) = drop {
+        // вытягиваясь по высоте, капля сужается — как жидкость
+        let (w, h) = (BTN_R * 2.0 - d.stretch * 0.6, BTN_R * 2.0 + d.stretch);
+        let r = (w / 2.0 * inner).max(0.5);
+        let shape = rrect(d.x - w / 2.0, d.y - h / 2.0, w, h, r);
+        let dark_classic = !flat && f.dark;
+        let a = if dark_classic { 245.0 } else if f.glass.is_some() { 60.0 } else { 80.0 };
+        let c = match ink {
+            Some(ink) if f.glass.is_none() => solid(ink[0], ink[1], ink[2], (40.0 * d.alpha) as u8),
+            _ => solid(255, 255, 255, (a * d.alpha) as u8),
+        };
+        fill(&mut pm, &shape, &c, ts);
+        if !dark_classic {
+            stroke(&mut pm, &shape, &solid(255, 255, 255, (110.0 * d.alpha) as u8), 1.0, ts);
+        }
+    }
 
     for i in 0..n {
         let (cx, mut cy) = center(i, f.step);
@@ -339,7 +378,7 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
         let hv = f.hover[i];
         let is_down = f.pressed == Some(i);
         // тёмная тема: под курсором белый круг и тёмный значок, как на макете
-        let inverted = f.dock.is_none() && f.dark && i > 0 && hv > 0.01;
+        let inverted = !flat && f.dark && i > 0 && hv > 0.01;
         if let Some(ink) = ink {
             // как на макете: тёмные «плашки» с цветным кольцом
             let c = tile(cx, cy, BTN_R - 3.0, inner);
@@ -354,7 +393,7 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
             let c = tile(cx, cy, BTN_R, inner);
             fill(&mut pm, &c, &solid(255, 255, 255, (base + 35.0 * hv) as u8), ts);
             stroke(&mut pm, &c, &solid(255, 255, 255, if f.dark { 25 } else { 60 }), 1.0, ts);
-        } else if hv > 0.01 {
+        } else if hv > 0.01 && drop.is_none() {
             let r = BTN_R * (0.7 + 0.3 * ease_out(hv));
             let a = if f.dark { 245.0 } else { 80.0 };
             fill(&mut pm, &tile(cx, cy, r, inner), &solid(255, 255, 255, (a * hv * alpha) as u8), ts);

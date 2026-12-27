@@ -1,6 +1,8 @@
 //! Окно настроек целиком: разметка, фигуры и текст.
 use crate::config::{Config, Slider, ANIMS, THEMES};
+use crate::actions::ACTIONS;
 use crate::draw::{circle, fill, rrect, solid, stroke};
+use crate::glass::{self, Glass, MATERIALS};
 use crate::glyphs::{line_icon, GLYPHS};
 use crate::group_ui::STYLES;
 use crate::items::{Item, Kind, MAX_GROUP, MAX_ITEMS};
@@ -38,6 +40,8 @@ pub struct State<'a> {
     pub editing: Option<(Addr, &'a str)>,
     /// Перетаскиваемая строка и куда она сейчас встанет.
     pub drag: Option<(usize, usize)>,
+    /// Что сейчас с подключением Discord.
+    pub status: &'a str,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -53,6 +57,12 @@ pub enum Hit {
     Tab(usize),
     Mode(usize),
     Dock(usize),
+    Material(usize),
+    Portal,
+    CopyRedirect,
+    PasteId,
+    Connect,
+    Unhide,
     NewGroup,
     AddFolder,
     AddFile,
@@ -87,6 +97,10 @@ fn track(w: f32, s: Slider) -> (f32, f32, f32) {
         Slider::Opacity => 476.0,
         Slider::Zoom => 518.0,
         Slider::Round => 560.0,
+        Slider::Blur => 182.0,
+        Slider::Tint => 224.0,
+        Slider::Refract => 266.0,
+        Slider::Magnet => 368.0,
     };
     (x + 190.0, y, cw - 190.0 - 88.0)
 }
@@ -151,7 +165,8 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
         (Hit::Minimize, (32.0, 12.0, 20.0, 20.0)),
         (Hit::Maximize, (52.0, 12.0, 20.0, 20.0)),
         (Hit::Tab(0), (14.0, 56.0, SIDE - 28.0, 32.0)),
-        (Hit::Tab(1), (14.0, 94.0, SIDE - 28.0, 32.0)),
+        (Hit::Tab(2), (14.0, 94.0, SIDE - 28.0, 32.0)),
+        (Hit::Tab(1), (14.0, 132.0, SIDE - 28.0, 32.0)),
         (Hit::Reset, (14.0, H - 52.0, SIDE - 28.0, 32.0)),
     ];
     let (x, cw) = content_x(w);
@@ -159,11 +174,19 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
         v.extend(segments(w, 86.0, 3).enumerate().map(|(i, r)| (Hit::Theme(i), r)));
         v.extend(segments(w, 166.0, 2).enumerate().map(|(i, r)| (Hit::Dock(i), r)));
         v.extend(segments(w, 248.0, 4).enumerate().map(|(i, r)| (Hit::Anim(i), r)));
-        for s in crate::config::SLIDERS {
+        for s in crate::config::LOOK {
             let (tx, ty, len) = track(w, s);
             v.push((Hit::Slider(s), (tx - 10.0, ty - 14.0, len + 20.0, 28.0)));
         }
         v.push((Hit::Spin, (x, 598.0, cw, 46.0)));
+        return v;
+    }
+    if st.tab == 2 {
+        v.extend(segments(w, 86.0, 4).enumerate().map(|(i, r)| (Hit::Material(i), r)));
+        for s in crate::config::EFFECTS {
+            let (tx, ty, len) = track(w, s);
+            v.push((Hit::Slider(s), (tx - 10.0, ty - 14.0, len + 20.0, 28.0)));
+        }
         return v;
     }
     if let View::Picker(_) = st.view {
@@ -191,8 +214,19 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
         v.push((Hit::Back, (x, 52.0, 90.0, 30.0)));
         v.push((Hit::Rename((None, g)), (x + 58.0, 98.0, cw - 190.0, 34.0)));
         v.push((Hit::Icon((None, g)), (x + 10.0, 95.0, 40.0, 40.0)));
-        v.extend(segments(w, 188.0, 3).enumerate().map(|(i, r)| (Hit::Style(i), r)));
-        if items.len() < MAX_GROUP {
+        v.extend(segments(w, 188.0, 4).enumerate().map(|(i, r)| (Hit::Style(i), r)));
+        let source = st.items.get(g).map_or("", |i| i.path.as_str());
+        if source == "discord" {
+            let mut top = buttons(w, 412.0, 2);
+            v.extend(top.next().map(|r| (Hit::Portal, r)));
+            v.extend(top.next().map(|r| (Hit::CopyRedirect, r)));
+            let mut low = buttons(w, 456.0, 2);
+            v.extend(low.next().map(|r| (Hit::PasteId, r)));
+            v.extend(low.next().map(|r| (Hit::Connect, r)));
+        }
+        if !source.is_empty() {
+            v.extend(buttons(w, 560.0, 1).map(|r| (Hit::Unhide, r)));
+        } else if items.len() < MAX_GROUP {
             let hits = [Hit::AddFile, Hit::AddFolder, Hit::AddLink, Hit::AddBuiltin];
             v.extend(hits.into_iter().zip(buttons(w, 482.0, 4)));
         }
@@ -221,6 +255,7 @@ pub fn apply(c: &mut Config, hit: Hit) {
         Hit::Spin => c.spin = !c.spin,
         Hit::Mode(i) => c.in_app = i == 1,
         Hit::Dock(i) => c.dock = i == 1,
+        Hit::Material(i) => c.glass = i,
         _ => {}
     }
 }
@@ -341,7 +376,7 @@ pub fn render(w: f32, h: f32, s: f32, dark: bool, c: &Config, st: &State, images
     cv.rect((0.0, 0.0, SIDE, h), 0.0, p.side);
     title_bar(&mut cv, w, &p, hover);
 
-    for (i, (name, y)) in [("Оформление", 56.0), ("Кнопки", 94.0)].into_iter().enumerate() {
+    for (i, name, y) in [(0, "Оформление", 56.0), (2, "Стекло", 94.0), (1, "Кнопки", 132.0)] {
         let on = i == st.tab;
         if on || hover == Some(Hit::Tab(i)) {
             cv.rect((14.0, y, SIDE - 28.0, 32.0), 8.0, if on { ACCENT } else { p.over });
@@ -355,6 +390,7 @@ pub fn render(w: f32, h: f32, s: f32, dark: bool, c: &Config, st: &State, images
 
     match (st.tab, st.view) {
         (0, _) => look_tab(&mut cv, w, &p, c, hover),
+        (2, _) => glass_tab(&mut cv, w, &p, c, dark, hover),
         (_, View::Picker(_)) => picker(&mut cv, w, &p, hover),
         _ => list_view(&mut cv, w, &p, c, st, images, hover),
     }
@@ -417,6 +453,84 @@ fn caption(cv: &mut Canvas, w: f32, p: &Palette, y: f32, text: &str) {
     cv.text(text, content_x(w).0 + 4.0, y, 11.0, true, p.dim, Align::Left);
 }
 
+fn slider(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, sl: Slider, hover: Option<Hit>) {
+    let (x, cw) = content_x(w);
+    let (tx, ty, len) = track(w, sl);
+    let (min, max, _) = sl.range();
+    let v = c.get(sl);
+    let (name, value) = match sl {
+        Slider::Speed => ("Скорость", format!("{v:.1}x")),
+        Slider::Size => ("Размер", format!("{v:.0}%")),
+        Slider::Spacing => ("Расстояние кнопок", format!("{v:.0}")),
+        Slider::Opacity => ("Непрозрачность", format!("{v:.0}%")),
+        Slider::Zoom => ("Увеличение значков", format!("{v:.0}%")),
+        Slider::Round => ("Скругление", format!("{v:.0}%")),
+        Slider::Blur => ("Размытие", format!("{v:.0}%")),
+        Slider::Tint => ("Затемнение", format!("{v:.0}%")),
+        Slider::Refract => ("Преломление", format!("{v:.0}%")),
+        Slider::Magnet => ("Прилипание", format!("{v:.0}%")),
+    };
+    let q = (v - min) / (max - min);
+    cv.text(name, x + 16.0, ty, 13.5, false, p.main, Align::Left);
+    cv.text(&value, x + cw - 16.0, ty, 13.0, true, p.dim, Align::Right);
+    cv.rect((tx, ty - 3.0, len, 6.0), 3.0, p.line);
+    cv.rect((tx, ty - 3.0, (len * q).max(6.0), 6.0), 3.0, ACCENT);
+    let grow = if hover == Some(Hit::Slider(sl)) { 1.5 } else { 0.0 };
+    let kx = tx + len * q;
+    cv.dot(kx, ty + 1.0, 10.5 + grow, [0, 0, 0, 45]);
+    cv.dot(kx, ty, 9.5 + grow, [255, 255, 255, 255]);
+    cv.dot(kx, ty, 3.5, [ACCENT[0], ACCENT[1], ACCENT[2], 255]);
+}
+
+/// Пример стекла поверх цветного фона.
+fn sample_glass(cv: &mut Canvas, x: f32, y: f32, width: f32, c: &Config, dark: bool) {
+    let s = cv.s;
+    let (pw, ph) = ((width * s).round() as u32, (170.0 * s).round() as u32);
+    let (Some(mut back), Some(mut out)) = (Pixmap::new(pw, ph), Pixmap::new(pw, ph)) else { return };
+    let ts = Transform::from_scale(s, s);
+    back.fill(Color::from_rgba8(40, 60, 90, 255));
+    let colors = [[236, 120, 70], [70, 190, 170], [245, 205, 90], [150, 100, 230], [230, 80, 130]];
+    for i in 0..14 {
+        let col = colors[i % colors.len()];
+        let (cx, cy) = (i as f32 * width / 13.0, 30.0 + ((i * 53) % 110) as f32);
+        fill(&mut back, &circle(cx, cy, 26.0 + (i % 3) as f32 * 8.0), &solid(col[0], col[1], col[2], 255), ts);
+        fill(&mut back, &rrect(cx, 0.0, 5.0, 170.0, 2.0), &solid(255, 255, 255, 90), ts);
+    }
+    out.draw_pixmap(0, 0, back.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    let shape = rrect(width / 2.0 - 130.0, 45.0, 260.0, 80.0, 40.0 * c.round / 100.0 + 0.5);
+    if c.glass > 0 {
+        let g = Glass { material: c.glass, blur: c.blur / 100.0, tint: c.tint / 100.0, refract: c.refract / 100.0, dark };
+        if let Some(px) = shape.transform(ts) {
+            glass::paint(&mut out, &px, &back, g, s);
+            // снаружи стекла оставляем фон
+            let mut under = back;
+            under.draw_pixmap(0, 0, out.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            out = under;
+        }
+    } else {
+        fill(&mut out, &shape, &solid(90, 90, 180, 230), ts);
+    }
+    cv.pm.draw_pixmap((x * s) as i32, (y * s) as i32, out.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    cv.text(MATERIALS[c.glass.min(3)], x + width / 2.0, y + 85.0, 20.0, true, [255, 255, 255], Align::Center);
+}
+
+fn glass_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, dark: bool, hover: Option<Hit>) {
+    let (x, cw) = content_x(w);
+    caption(cv, w, p, 62.0, "МАТЕРИАЛ ПАНЕЛИ");
+    cv.rect((x, 76.0, cw, 50.0), 14.0, p.card);
+    segmented(cv, w, p, 86.0, &MATERIALS, c.glass, hover, Hit::Material);
+    caption(cv, w, p, 144.0, "СТЕКЛО");
+    cv.rect((x, 158.0, cw, 134.0), 14.0, p.card);
+    caption(cv, w, p, 328.0, "КУРСОР");
+    cv.rect((x, 344.0, cw, 48.0), 14.0, p.card);
+    for sl in crate::config::EFFECTS {
+        slider(cv, w, p, c, sl, hover);
+    }
+    sample_glass(cv, x, 412.0, cw, c, dark);
+    cv.text("Со стеклом панель не попадает на скриншоты и записи экрана —", x + cw / 2.0, 612.0, 12.0, false, p.dim, Align::Center);
+    cv.text("так она видит, что под ней", x + cw / 2.0, 630.0, 12.0, false, p.dim, Align::Center);
+}
+
 fn look_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, hover: Option<Hit>) {
     let (x, cw) = content_x(w);
     for (title, y) in [("ТЕМА", 62.0), ("СТИЛЬ ПАНЕЛИ", 142.0), ("АНИМАЦИЯ", 224.0), ("ПАНЕЛЬ", 354.0)] {
@@ -431,28 +545,8 @@ fn look_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, hover: Option<Hit>
     segmented(cv, w, p, 166.0, &["Капсула", "У края экрана"], c.dock as usize, hover, Hit::Dock);
     segmented(cv, w, p, 248.0, &["Плавная", "Пружина", "Каскад", "Нет"], anim, hover, Hit::Anim);
 
-    for sl in crate::config::SLIDERS {
-        let (tx, ty, len) = track(w, sl);
-        let (min, max, _) = sl.range();
-        let v = c.get(sl);
-        let (name, value) = match sl {
-            Slider::Speed => ("Скорость", format!("{v:.1}x")),
-            Slider::Size => ("Размер", format!("{v:.0}%")),
-            Slider::Spacing => ("Расстояние кнопок", format!("{v:.0}")),
-            Slider::Opacity => ("Непрозрачность", format!("{v:.0}%")),
-            Slider::Zoom => ("Увеличение значков", format!("{v:.0}%")),
-            Slider::Round => ("Скругление", format!("{v:.0}%")),
-        };
-        let q = (v - min) / (max - min);
-        cv.text(name, x + 16.0, ty, 13.5, false, p.main, Align::Left);
-        cv.text(&value, x + cw - 16.0, ty, 13.0, true, p.dim, Align::Right);
-        cv.rect((tx, ty - 3.0, len, 6.0), 3.0, p.line);
-        cv.rect((tx, ty - 3.0, (len * q).max(6.0), 6.0), 3.0, ACCENT);
-        let grow = if hover == Some(Hit::Slider(sl)) { 1.5 } else { 0.0 };
-        let kx = tx + len * q;
-        cv.dot(kx, ty + 1.0, 10.5 + grow, [0, 0, 0, 45]);
-        cv.dot(kx, ty, 9.5 + grow, [255, 255, 255, 255]);
-        cv.dot(kx, ty, 3.5, [ACCENT[0], ACCENT[1], ACCENT[2], 255]);
+    for sl in crate::config::LOOK {
+        slider(cv, w, p, c, sl, hover);
     }
 
     if hover == Some(Hit::Spin) {
@@ -504,6 +598,7 @@ pub fn default_glyph(item: &Item) -> usize {
         (Some(4), _) => 20,
         (_, Kind::Link) => 11,
         (_, Kind::Group) => 23,
+        (_, Kind::Action) => ACTIONS.iter().find(|a| a.0 == item.path).map_or(21, |a| a.2),
         _ => 22,
     }
 }
@@ -539,6 +634,10 @@ fn list_view(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, image
         caption(cv, w, p, 164.0, "ЦВЕТ МЕНЮ");
         cv.rect((x, 178.0, cw, 50.0), 14.0, p.card);
         segmented(cv, w, p, 188.0, &STYLES, me.style, hover, Hit::Style);
+        if !me.path.is_empty() {
+            source_card(cv, w, p, me, st.status, hover);
+            return;
+        }
         caption(cv, w, p, 258.0, "ПУНКТЫ — ПЕРЕТАСКИВАЙТЕ, ЧТОБЫ МЕНЯТЬ ПОРЯДОК");
         cv.text(&format!("{} из {MAX_GROUP}", items.len()), x + cw - 4.0, 258.0, 11.0, false, p.dim, Align::Right);
     } else {
@@ -614,6 +713,43 @@ fn list_view(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, image
         caption(cv, w, p, 504.0, "КАК ОТКРЫВАТЬ ПАПКИ");
         cv.rect((x, 512.0, cw, 50.0), 14.0, p.card);
         segmented(cv, w, p, 522.0, &["В проводнике", "В приложении"], c.in_app as usize, hover, Hit::Mode);
+    }
+}
+
+/// Редактор «умной» группы: подключение вместо списка пунктов.
+fn source_card(cv: &mut Canvas, w: f32, p: &Palette, me: &Item, status: &str, hover: Option<Hit>) {
+    let (x, cw) = content_x(w);
+    let discord = me.path == "discord";
+    caption(cv, w, p, 258.0, if discord { "СЕРВЕРЫ DISCORD" } else { "ИГРЫ STEAM" });
+    cv.rect((x, 272.0, cw, if discord { 130.0 } else { 100.0 }), 14.0, p.card);
+    let lines: &[&str] = if discord {
+        &[
+            "Настройка один раз:",
+            "1. Откройте портал → New Application → любое имя.",
+            "2. OAuth2 → Redirects → вставьте адрес → Save.",
+            "3. Скопируйте Application ID и нажмите «Вставить ID».",
+            "4. «Подключить» и разрешите доступ в браузере.",
+        ]
+    } else {
+        &["Установленные игры берутся из Steam сами.", "Колесо мыши листает список,", "правый клик по игре — скрыть или поднять в начало."]
+    };
+    for (i, line) in lines.iter().enumerate() {
+        cv.text(line, x + 16.0, 294.0 + i as f32 * 22.0, 12.5, i == 0 && discord, p.main, Align::Left);
+    }
+    let tone = |h: Hit| if hover == Some(h) { p.over } else { p.seg };
+    if discord {
+        let rows = [(412.0, [(Hit::Portal, "Открыть портал"), (Hit::CopyRedirect, "Копировать адрес")]), (456.0, [(Hit::PasteId, "Вставить ID"), (Hit::Connect, "Подключить / обновить")])];
+        for (y, row) in rows {
+            for ((hit, label), r) in row.into_iter().zip(buttons(w, y, 2)) {
+                let main = hit == Hit::Connect;
+                button(cv, r, label, if main { ACCENT } else { tone(hit) }, if main { WHITE } else { p.main });
+            }
+        }
+        let status = cv.fit(status, 12.0, false, cw - 30.0);
+        cv.text(&status, x + cw / 2.0, 520.0, 12.0, false, p.dim, Align::Center);
+    }
+    for r in buttons(w, 560.0, 1) {
+        button(cv, r, "Вернуть скрытые", if hover == Some(Hit::Unhide) { p.over } else { p.card }, p.main);
     }
 }
 
