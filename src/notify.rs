@@ -20,6 +20,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 struct Loaded {
     deals: Vec<Card>,
     news: Vec<Card>,
+    covers: Vec<(String, u32, u32, Vec<u8>)>,
     announce: bool,
 }
 
@@ -39,6 +40,7 @@ struct State {
     inbox: Vec<Card>,
     deals: Vec<Card>,
     news: Vec<Card>,
+    images: view::Images,
     unread: bool,
     tab: usize,
     scroll: usize,
@@ -70,8 +72,9 @@ pub fn fetch(announce: bool) {
             let news = unsafe { net::get("rss.stopgame.ru", "/rss_news.xml", "") }
                 .map_or_else(Vec::new, |b| feed::news(&String::from_utf8_lossy(&b)));
             if !deals.is_empty() || !news.is_empty() || attempt == 9 {
+                let covers = covers(&deals);
                 if let Ok(mut f) = FETCHED.lock() {
-                    *f = Some(Loaded { deals, news, announce });
+                    *f = Some(Loaded { deals, news, covers, announce });
                 }
                 break;
             }
@@ -79,6 +82,19 @@ pub fn fetch(announce: bool) {
         }
         LOADING.store(false, Ordering::SeqCst);
     });
+}
+
+fn covers(deals: &[Card]) -> Vec<(String, u32, u32, Vec<u8>)> {
+    deals
+        .iter()
+        .take(12)
+        .filter_map(|d| {
+            let (host, path) = feed::image_address(&d.image)?;
+            let data = unsafe { net::get(host, path, "") }?;
+            let (w, h, pixels) = feed::jpeg(&data)?;
+            Some((d.image.clone(), w, h, pixels))
+        })
+        .collect()
 }
 
 fn summary(deals: &[Card], news: &[Card]) -> Vec<Card> {
@@ -192,6 +208,11 @@ pub unsafe fn poll() {
             new.extend(summary(&f.deals, &f.news).into_iter().map(|c| (c, 14.0)));
         }
         STATE.with_borrow_mut(|s| {
+            for (url, w, h, pixels) in f.covers {
+                if let Some(pm) = tiny_skia::IntSize::from_wh(w, h).and_then(|size| tiny_skia::Pixmap::from_vec(pixels, size)) {
+                    s.images.insert(url, pm);
+                }
+            }
             // при неудаче оставляем то, что было
             if !f.deals.is_empty() {
                 s.deals = f.deals;
@@ -288,7 +309,7 @@ unsafe fn paint_toasts(hwnd: HWND) {
         settings::with_fonts(|fonts| {
             let cards: Vec<(&Card, f32)> =
                 st.toasts.iter().map(|t| (&t.card, 1.0 - t.born.elapsed().as_secs_f32() / t.life)).collect();
-            let pm = view::toasts(s, dark, fonts, &cards, TOAST_HOVER.get());
+            let pm = view::toasts(s, dark, fonts, &cards, &st.images, TOAST_HOVER.get());
             let (x, y, right) = beside(anchor, pm.width() as i32, pm.height() as i32);
             // свежая стопка выезжает из-за панели
             let youngest = st.toasts.iter().map(|t| t.born.elapsed().as_secs_f32()).fold(f32::MAX, f32::min);
@@ -443,7 +464,7 @@ unsafe fn paint_center() {
     STATE.with_borrow(|st| {
         settings::with_fonts(|fonts| {
             let loading = LOADING.load(Ordering::SeqCst);
-            win::present(hwnd, &view::center(s, dark, fonts, st.tab, shown(st), st.scroll, HOVER.get(), loading));
+            win::present(hwnd, &view::center(s, dark, fonts, st.tab, shown(st), st.scroll, HOVER.get(), loading, &st.images));
         });
     });
 }

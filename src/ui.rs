@@ -12,7 +12,7 @@ use tiny_skia::*;
 
 /// Базовый размер окна в логических пикселях.
 pub const W: f32 = 720.0;
-pub const H: f32 = 680.0;
+pub const H: f32 = 740.0;
 pub const TITLE_H: f32 = 44.0;
 const SIDE: f32 = 176.0;
 const ROW: f32 = 38.0;
@@ -194,7 +194,7 @@ pub fn groups(st: &State) -> (Vec<usize>, Option<usize>) {
 
 fn look_track(w: f32, alpha: bool) -> (f32, f32, f32) {
     let (x, cw) = content_x(w);
-    (x + 190.0, if alpha { 442.0 } else { 410.0 }, cw - 280.0)
+    (x + 190.0, if alpha { 518.0 } else { 486.0 }, cw - 280.0)
 }
 
 fn look_range(alpha: bool) -> (f32, f32) {
@@ -212,7 +212,7 @@ pub fn look_value(w: f32, alpha: bool, px: f32) -> u8 {
 fn swatch(w: f32, accent: bool, i: usize) -> R {
     let (x, cw) = content_x(w);
     let each = cw / (PRESETS.len() + 2) as f32;
-    (x + i as f32 * each + (each - 28.0) / 2.0, if accent { 352.0 } else { 296.0 }, 28.0, 28.0)
+    (x + i as f32 * each + (each - 28.0) / 2.0, if accent { 416.0 } else { 348.0 }, 28.0, 28.0)
 }
 
 fn glyph_cell(w: f32, i: usize) -> R {
@@ -337,7 +337,7 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
         v.extend(segments(w, 86.0, 3).enumerate().map(|(i, r)| (Hit::Theme(i), r)));
         v.extend(segments(w, 166.0, 2).enumerate().map(|(i, r)| (Hit::Dock(i), r)));
         v.extend(segments(w, 248.0, 4).enumerate().map(|(i, r)| (Hit::Anim(i), r)));
-        v.extend(segments(w, 284.0 - 0.0, 3).enumerate().map(|(i, r)| (Hit::Anim(i + 4), r)));
+        v.extend(segments(w, 284.0, 4).take(3).enumerate().map(|(i, r)| (Hit::Anim(i + 4), r)));
         for s in crate::config::LOOK {
             let (tx, ty, len) = track(w, s);
             v.push((Hit::Slider(s), (tx - 10.0, ty - 14.0, len + 20.0, 28.0)));
@@ -366,9 +366,9 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
         let (x, cw) = content_x(w);
         v.push((Hit::Pick(false), (x + 8.0, 70.0, 40.0, 30.0)));
         v.push((Hit::Pick(true), (x + cw - 48.0, 70.0, 40.0, 30.0)));
-        v.extend(segments(w, 127.0, 2).enumerate().map(|(i, r)| (Hit::Open(i == 1), r)));
-        v.extend(segments(w, 181.0, 5).enumerate().map(|(i, r)| (Hit::MenuAnim(i), r)));
-        v.extend(segments(w, 235.0, 5).enumerate().map(|(i, r)| (Hit::Style(i), r)));
+        v.extend(segments(w, 132.0, 2).enumerate().map(|(i, r)| (Hit::Open(i == 1), r)));
+        v.extend(segments(w, 204.0, 5).enumerate().map(|(i, r)| (Hit::MenuAnim(i), r)));
+        v.extend(segments(w, 276.0, 5).enumerate().map(|(i, r)| (Hit::Style(i), r)));
         if groups(st).1.is_some_and(|g| st.items[g].style == group_ui::OWN) {
             for accent in [false, true] {
                 v.extend((0..PRESETS.len() + 2).map(|i| (Hit::Swatch(accent, i), swatch(w, accent, i))));
@@ -378,7 +378,7 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
             let (tx, ty, len) = look_track(w, alpha);
             v.push((Hit::LookSlider(alpha), (tx - 10.0, ty - 14.0, len + 20.0, 28.0)));
         }
-        let mut low = buttons(w, 624.0, 2);
+        let mut low = buttons(w, 686.0, 2);
         v.extend(low.next().map(|r| (Hit::ApplyAll, r)));
         v.extend(low.next().map(|r| (Hit::ResetLook, r)));
         return v;
@@ -456,22 +456,15 @@ impl Canvas<'_> {
         fill(&mut self.pm, &rrect(r.0, r.1, r.2, r.3, radius), &solid(c[0], c[1], c[2], 255), ts);
     }
 
-    /// Карточка: мягкая тень, тонкая рамка и заливка.
+    /// Карточка: тонкая рамка и заливка, без тени.
     pub fn card(&mut self, r: R, p: &Palette) {
-        let ts = Transform::from_scale(self.s, self.s);
-        for i in 1..4 {
-            let g = i as f32;
-            fill(&mut self.pm, &rrect(r.0 - g, r.1 - g + 2.0, r.2 + g * 2.0, r.3 + g * 2.0, 14.0 + g), &solid(0, 0, 0, 10), ts);
-        }
         self.rect(r, 14.0, p.line);
         self.rect((r.0 + 1.0, r.1 + 1.0, r.2 - 2.0, r.3 - 2.0), 13.0, p.card);
     }
 
-    /// Выбранный элемент: акцентный градиент.
+    /// Выбранный элемент: ровный акцентный цвет.
     pub fn accent(&mut self, r: R, radius: f32) {
-        let ts = Transform::from_scale(self.s, self.s);
-        let paint = crate::draw::vgrad(r.1, r.1 + r.3, &[(0.0, [132, 118, 246, 255]), (1.0, [96, 80, 222, 255])]);
-        fill(&mut self.pm, &rrect(r.0, r.1, r.2, r.3, radius), &paint, ts);
+        self.rect(r, radius, ACCENT);
     }
 
     pub fn dot(&mut self, x: f32, y: f32, r: f32, c: [u8; 4]) {
@@ -557,9 +550,9 @@ const RED: [u8; 3] = [232, 80, 80];
 
 pub fn palette(dark: bool) -> Palette {
     if dark {
-        Palette { bg: [30, 29, 35], side: [39, 37, 46], card: [42, 41, 49], seg: [30, 29, 35], over: [58, 55, 68], line: [64, 61, 76], main: [240, 238, 242], dim: [150, 146, 164] }
+        Palette { bg: [30, 29, 35], side: [39, 37, 46], card: [42, 41, 49], seg: [30, 29, 35], over: [58, 55, 68], line: [54, 52, 64], main: [240, 238, 242], dim: [180, 176, 194] }
     } else {
-        Palette { bg: [242, 241, 247], side: [232, 230, 241], card: [255, 255, 255], seg: [238, 237, 244], over: [228, 226, 240], line: [216, 213, 230], main: [32, 30, 40], dim: [120, 116, 136] }
+        Palette { bg: [242, 241, 247], side: [232, 230, 241], card: [255, 255, 255], seg: [238, 237, 244], over: [228, 226, 240], line: [226, 224, 236], main: [32, 30, 40], dim: [90, 86, 106] }
     }
 }
 
@@ -579,12 +572,12 @@ pub fn render(w: f32, h: f32, s: f32, dark: bool, c: &Config, st: &State, images
     for (i, name, glyph, y) in tabs {
         let on = i == st.tab;
         if on {
-            cv.accent((14.0, y, SIDE - 28.0, 32.0), 10.0);
+            cv.rect((14.0, y, SIDE - 28.0, 32.0), 10.0, if dark { [63, 57, 110] } else { [214, 210, 246] });
         } else if hover == Some(Hit::Tab(i)) {
             cv.rect((14.0, y, SIDE - 28.0, 32.0), 10.0, p.over);
         }
-        let ink = if on { WHITE } else { p.main };
-        cv.line_icon(glyph, 32.0, y + 16.0, 16.0, if on { WHITE } else { p.dim });
+        let ink = p.main;
+        cv.line_icon(glyph, 32.0, y + 16.0, 16.0, if on { p.main } else { p.dim });
         cv.text(name, 48.0, y + 16.0, 13.5, on, ink, Align::Left);
     }
     if hover == Some(Hit::Update) {
@@ -738,15 +731,10 @@ fn star_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, images
     }
 
     caption(cv, w, p, 272.0, "АНИМАЦИЯ ПРИ ОТКРЫТИИ");
-    cv.card((x, 282.0, cw, 82.0), p);
-    let names = ["Нет", "Вращение", "Пульс", "Прыжок", "Качание", "Переворот"];
-    for (row, part) in names.chunks(3).enumerate() {
-        let selected = c.star_anim.checked_sub(row * 3).unwrap_or(9);
-        let make: fn(usize) -> Hit = if row == 0 { Hit::StarAnim } else { |i| Hit::StarAnim(i + 3) };
-        segmented(cv, w, p, 290.0 + row as f32 * 36.0, part, selected, hover, make);
-    }
+    track_box(cv, w, p, 286.0, 74.0);
+    let grid: Vec<R> = segments(w, 290.0, 3).chain(segments(w, 326.0, 3)).collect();
+    cells(cv, p, &grid, &["Нет", "Вращение", "Пульс", "Прыжок", "Качание", "Переворот"], c.star_anim, hover, Hit::StarAnim);
     caption(cv, w, p, 384.0, "АНИМАЦИЯ В ПОКОЕ");
-    cv.card((x, 394.0, cw, 48.0), p);
     segmented(cv, w, p, 402.0, &["Нет", "Дыхание", "Вращение", "Мерцание"], c.star_idle, hover, Hit::StarIdle);
     cv.text("Значок можно взять из набора или из любой своей картинки", cx, 470.0, 12.0, false, p.dim, Align::Center);
 }
@@ -793,21 +781,31 @@ fn title_bar(cv: &mut Canvas, w: f32, p: &Palette, hover: Option<Hit>) {
 
 #[allow(clippy::too_many_arguments)]
 fn segmented(cv: &mut Canvas, w: f32, p: &Palette, y: f32, names: &[&str], selected: usize, hover: Option<Hit>, make: fn(usize) -> Hit) {
+    track_box(cv, w, p, y - 4.0, 38.0);
+    let rects: Vec<R> = segments(w, y, names.len()).collect();
+    cells(cv, p, &rects, names, selected, hover, make);
+}
+
+/// Общая подложка переключателя.
+fn track_box(cv: &mut Canvas, w: f32, p: &Palette, y: f32, height: f32) {
     let (x, cw) = content_x(w);
-    cv.rect((x + 10.0, y - 2.0, cw - 20.0, 34.0), 10.0, p.seg);
-    for (i, r) in segments(w, y, names.len()).enumerate() {
+    cv.card((x, y, cw, height), p);
+}
+
+fn cells(cv: &mut Canvas, p: &Palette, rects: &[R], names: &[&str], selected: usize, hover: Option<Hit>, make: fn(usize) -> Hit) {
+    for (i, (&r, name)) in rects.iter().zip(names).enumerate() {
         let on = i == selected;
         if on {
-            cv.accent(r, 8.0);
+            cv.accent(r, 9.0);
         } else if hover == Some(make(i)) {
-            cv.rect(r, 8.0, p.over);
+            cv.rect(r, 9.0, p.over);
         }
-        cv.text(names[i], r.0 + r.2 / 2.0, y + 15.0, 13.0, on, if on { WHITE } else { p.main }, Align::Center);
+        cv.text(name, r.0 + r.2 / 2.0, r.1 + r.3 / 2.0, 13.0, on, if on { WHITE } else { p.main }, Align::Center);
     }
 }
 
 fn caption(cv: &mut Canvas, w: f32, p: &Palette, y: f32, text: &str) {
-    cv.text(text, content_x(w).0 + 4.0, y, 11.0, true, p.dim, Align::Left);
+    cv.text(text, content_x(w).0 + 4.0, y, 12.0, true, p.dim, Align::Left);
 }
 
 fn slider(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, sl: Slider, hover: Option<Hit>) {
@@ -874,7 +872,6 @@ fn sample_glass(cv: &mut Canvas, x: f32, y: f32, width: f32, c: &Config, dark: b
 fn glass_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, dark: bool, hover: Option<Hit>) {
     let (x, cw) = content_x(w);
     caption(cv, w, p, 62.0, "МАТЕРИАЛ ПАНЕЛИ");
-    cv.card((x, 76.0, cw, 50.0), p);
     segmented(cv, w, p, 86.0, &MATERIALS, c.glass, hover, Hit::Material);
     caption(cv, w, p, 144.0, "СТЕКЛО");
     cv.card((x, 158.0, cw, 134.0), p);
@@ -905,27 +902,24 @@ fn menus_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, hover
     let title = cv.fit(&me.title(), 14.0, true, cw - 130.0);
     cv.text(&title, x + cw / 2.0, 85.0, 14.0, true, p.main, Align::Center);
 
-    caption(cv, w, p, 118.0, "ОТКРЫВАТЬ");
-    cv.card((x, 124.0, cw, 36.0), p);
-    segmented(cv, w, p, 127.0, &["Нажатием", "Наведением"], look.hover as usize, hover, |i| Hit::Open(i == 1));
-    caption(cv, w, p, 172.0, "ПОЯВЛЕНИЕ");
-    cv.card((x, 178.0, cw, 36.0), p);
-    segmented(cv, w, p, 181.0, &group_ui::ANIMATIONS, look.anim as usize, hover, Hit::MenuAnim);
-    caption(cv, w, p, 226.0, "СТИЛЬ");
-    cv.card((x, 232.0, cw, 36.0), p);
-    segmented(cv, w, p, 235.0, &group_ui::STYLES, me.style.min(4), hover, Hit::Style);
+    caption(cv, w, p, 116.0, "ОТКРЫВАТЬ");
+    segmented(cv, w, p, 132.0, &["Нажатием", "Наведением"], look.hover as usize, hover, |i| Hit::Open(i == 1));
+    caption(cv, w, p, 188.0, "ПОЯВЛЕНИЕ");
+    segmented(cv, w, p, 204.0, &group_ui::ANIMATIONS, look.anim as usize, hover, Hit::MenuAnim);
+    caption(cv, w, p, 260.0, "СТИЛЬ");
+    segmented(cv, w, p, 276.0, &group_ui::STYLES, me.style.min(4), hover, Hit::Style);
 
     let own_style = me.style == group_ui::OWN;
     if !own_style {
-        cv.card((x, 278.0, cw, 106.0), p);
-        cv.text("У готовых стилей цвета постоянные", x + cw / 2.0, 318.0, 13.5, true, p.main, Align::Center);
-        cv.text("Выберите стиль «Свой», чтобы настроить свои цвета", x + cw / 2.0, 344.0, 12.5, false, p.dim, Align::Center);
+        cv.card((x, 324.0, cw, 132.0), p);
+        cv.text("У готовых стилей цвета постоянные", x + cw / 2.0, 376.0, 13.5, true, p.main, Align::Center);
+        cv.text("Выберите стиль «Свой», чтобы настроить свои цвета", x + cw / 2.0, 404.0, 12.5, false, p.dim, Align::Center);
     }
     for (accent, name, value) in [(false, "ЦВЕТ ФОНА", look.bg), (true, "ЦВЕТ АКЦЕНТА", look.accent)] {
         if !own_style {
             break;
         }
-        caption(cv, w, p, if accent { 340.0 } else { 284.0 }, name);
+        caption(cv, w, p, if accent { 400.0 } else { 332.0 }, name);
         let own = value.filter(|v| !PRESETS.contains(v));
         for i in 0..PRESETS.len() + 2 {
             let (sx, sy, sw, sh) = swatch(w, accent, i);
@@ -951,7 +945,7 @@ fn menus_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, hover
         }
     }
 
-    cv.card((x, 392.0, cw, 68.0), p);
+    cv.card((x, 468.0, cw, 68.0), p);
     for alpha in [false, true] {
         let (tx, ty, len) = look_track(w, alpha);
         let (min, max) = look_range(alpha);
@@ -988,11 +982,11 @@ fn menus_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, hover
     let lead = group_ui::Picture::Glyph(me.glyph().unwrap_or(23));
     let pm = group_ui::render(cv.s * k, c.round / 100.0, me.style, cv.fonts, &lead, &cells, (1.0, 1.0), 1.0, false, None, (false, false), &look);
     let left = ((x + (cw - full * k) / 2.0) * cv.s) as i32;
-    cv.pm.draw_pixmap(left, (468.0 * cv.s) as i32, pm.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    cv.pm.draw_pixmap(left, (556.0 * cv.s) as i32, pm.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
 
     for (hit, label, r) in [(Hit::ApplyAll, "Применить ко всем"), (Hit::ResetLook, "Сбросить")]
         .into_iter()
-        .zip(buttons(w, 624.0, 2))
+        .zip(buttons(w, 686.0, 2))
         .map(|((h, l), r)| (h, l, r))
     {
         button(cv, r, label, if hover == Some(hit) { p.over } else { p.card }, p.main);
@@ -1002,7 +996,6 @@ fn menus_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, hover
 fn behaviour_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, hover: Option<Hit>) {
     let (x, cw) = content_x(w);
     caption(cv, w, p, 62.0, "ГЛАВНОЕ: КОГДА ПРЯТАТЬ ПАНЕЛЬ");
-    cv.card((x, 76.0, cw, 50.0), p);
     segmented(cv, w, p, 86.0, &["Никогда", "Полный экран", "Любое окно"], c.hide.min(2), hover, Hit::Hide);
     let lines: &[&str] = match c.hide {
         0 => &["Панель всегда поверх всех окон."],
@@ -1031,16 +1024,15 @@ fn look_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, hover: Option<Hit>
     for (title, y) in [("ТЕМА", 62.0), ("СТИЛЬ ПАНЕЛИ", 142.0), ("АНИМАЦИЯ ОТКРЫТИЯ", 224.0)] {
         caption(cv, w, p, y, title);
     }
-    for r in [(x, 76.0, cw, 50.0), (x, 156.0, cw, 50.0), (x, 238.0, cw, 128.0), (x, 404.0, cw, 210.0)] {
-        cv.card(r, p);
-    }
+    cv.card((x, 404.0, cw, 210.0), p);
     let theme = THEMES.iter().position(|t| *t == c.theme).unwrap_or(2);
     let anim = ANIMS.iter().position(|a| *a == c.anim).unwrap_or(0);
     caption(cv, w, p, 390.0, "ПАНЕЛЬ");
     segmented(cv, w, p, 86.0, &["Тёмная", "Светлая", "Как в системе"], theme, hover, Hit::Theme);
     segmented(cv, w, p, 166.0, &["Капсула", "У края экрана"], c.dock as usize, hover, Hit::Dock);
-    segmented(cv, w, p, 248.0, &["Плавная", "Пружина", "Каскад", "Нет"], anim, hover, Hit::Anim);
-    segmented(cv, w, p, 284.0, &["Отскок", "Желе", "Сбоку"], anim.checked_sub(4).unwrap_or(9), hover, |i| Hit::Anim(i + 4));
+    track_box(cv, w, p, 244.0, 74.0);
+    let grid: Vec<R> = segments(w, 248.0, 4).chain(segments(w, 284.0, 4).take(3)).collect();
+    cells(cv, p, &grid, &["Плавная", "Пружина", "Каскад", "Нет", "Отскок", "Желе", "Сбоку"], anim, hover, Hit::Anim);
 
     for sl in crate::config::LOOK {
         slider(cv, w, p, c, sl, hover);
@@ -1122,7 +1114,6 @@ fn list_view(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, image
         cv.text("имя и значок — клик", x + cw - 14.0, 115.0, 11.0, false, p.dim, Align::Right);
 
         caption(cv, w, p, 164.0, "ЦВЕТ МЕНЮ");
-        cv.card((x, 178.0, cw, 50.0), p);
         segmented(cv, w, p, 188.0, &STYLES, me.style, hover, Hit::Style);
         if !me.path.is_empty() {
             source_card(cv, w, p, hover);
@@ -1201,7 +1192,6 @@ fn list_view(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, st: &State, image
             }
         }
         caption(cv, w, p, 504.0, "КАК ОТКРЫВАТЬ ПАПКИ");
-        cv.card((x, 512.0, cw, 50.0), p);
         segmented(cv, w, p, 522.0, &["В проводнике", "В приложении"], c.in_app as usize, hover, Hit::Mode);
     }
 }

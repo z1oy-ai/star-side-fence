@@ -150,20 +150,26 @@ fn main() {
     shot("settings-icons", true, 1, ui::View::Picker((None, 4)), Some(ui::Hit::Glyph(6)));
 
     // карточки и окно новостей
-    let card = |source: &str, title: &str, body: &str| feed::Card { source: source.into(), title: title.into(), body: body.into(), link: String::new() };
+    let card = |source: &str, title: &str, body: &str| feed::Card { source: source.into(), title: title.into(), body: body.into(), link: String::new(), image: if source == "Скидки Steam" { "demo".into() } else { String::new() } };
     let notes = [
         card("Discord", "Артём", "Заходи в голосовой, начинаем катку через пять минут"),
         card("Скидки Steam", "Cyberpunk 2077 — −65%", "Ещё скидки: Hades, Terraria"),
         card("Новости игр", "Свежие новости", "Здесь будет самый новый заголовок про игры"),
     ];
+    // вместо настоящей обложки в примере — цветной прямоугольник
+    let mut demo = Pixmap::new(231, 87).unwrap();
+    demo.fill(Color::from_rgba8(70, 96, 150, 255));
+    draw::fill(&mut demo, &draw::circle(170.0, 40.0, 34.0), &draw::solid(236, 150, 80, 255), Transform::identity());
+    draw::fill(&mut demo, &draw::circle(60.0, 70.0, 44.0), &draw::solid(60, 180, 160, 255), Transform::identity());
+    let images: feed_ui::Images = [("demo".to_string(), demo)].into();
     let cards: Vec<(&feed::Card, f32)> = notes.iter().zip([0.8, 0.55, 0.3]).collect();
-    feed_ui::toasts(1.5, true, &fonts, &cards, None).save_png("docs/toasts.png").unwrap();
+    feed_ui::toasts(1.5, true, &fonts, &cards, &images, None).save_png("docs/toasts.png").unwrap();
     let deals = [
         card("Скидки Steam", "Пример игры", "−75%  ·  $9.99 вместо $39.99"),
         card("Скидки Steam", "Ещё одна игра", "−60%  ·  $7.99 вместо $19.99"),
         card("Скидки Steam", "Третья игра", "−50%  ·  $14.99 вместо $29.99"),
     ];
-    feed_ui::center(1.25, true, &fonts, 1, &deals, 0, Some(feed_ui::Hit::Row(0)), false).save_png("docs/feed.png").unwrap();
+    feed_ui::center(1.25, true, &fonts, 1, &deals, 0, Some(feed_ui::Hit::Row(0)), false, &images).save_png("docs/feed.png").unwrap();
 
     // три цвета мини-группы
     let cells = || -> Vec<group_ui::Cell> {

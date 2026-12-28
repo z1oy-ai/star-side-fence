@@ -6,6 +6,7 @@ pub struct Card {
     pub title: String,
     pub body: String,
     pub link: String, // пусто — открыть список
+    pub image: String, // адрес обложки
 }
 
 /// Скидки из store.steampowered.com/api/featuredcategories, самые большие первыми.
@@ -25,10 +26,34 @@ pub fn deals(json: &[u8]) -> Vec<Card> {
             _ => format!("−{off}%"),
         };
         let link = format!("https://store.steampowered.com/app/{id}/");
-        list.push((off, id, Card { source: "Скидки Steam".into(), title: name.into(), body, link }));
+        list.push((off, id, Card { source: "Скидки Steam".into(), title: name.into(), body, link, image: cover(&i["small_capsule_image"]) }));
     }
     list.sort_by_key(|d| std::cmp::Reverse(d.0));
     list.into_iter().map(|d| d.2).collect()
+}
+
+/// Обложки берём только с серверов картинок Steam.
+fn cover(v: &serde_json::Value) -> String {
+    let url = v.as_str().unwrap_or("");
+    let ok = image_address(url).is_some_and(|(host, _)| host.ends_with(".steamstatic.com"));
+    if ok { url.into() } else { String::new() }
+}
+
+/// Разбирает «https://host/path».
+pub fn image_address(url: &str) -> Option<(&str, &str)> {
+    let rest = url.strip_prefix("https://")?;
+    let at = rest.find('/')?;
+    Some(rest.split_at(at))
+}
+
+/// JPEG в RGBA: (ширина, высота, пиксели).
+pub fn jpeg(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
+    let options = DecoderOptions::default().set_max_width(1024).set_max_height(1024).jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(data, options);
+    let pixels = decoder.decode().ok()?;
+    let info = decoder.info()?;
+    Some((info.width as u32, info.height as u32, pixels))
 }
 
 fn price(cents: u64, currency: &str) -> String {
@@ -68,7 +93,7 @@ pub fn news(xml: &str) -> Vec<Card> {
             let link = plain(tag(item, "link")?);
             // открывать будем только обычные веб-адреса
             (!title.is_empty() && link.starts_with("https://"))
-                .then(|| Card { source: "Новости игр".into(), title, body: "StopGame".into(), link })
+                .then(|| Card { source: "Новости игр".into(), title, body: "StopGame".into(), link, image: String::new() })
         })
         .take(20)
         .collect()
@@ -87,7 +112,7 @@ pub fn toast(app: &str, xml: &str) -> Option<Card> {
     });
     let title = texts.next()?;
     let body = texts.collect::<Vec<_>>().join(" ");
-    Some(Card { source: app_name(app), title, body, link: String::new() })
+    Some(Card { source: app_name(app), title, body, link: String::new(), image: String::new() })
 }
 
 /// Понятное имя программы из её идентификатора.

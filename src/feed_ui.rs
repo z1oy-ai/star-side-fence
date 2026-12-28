@@ -1,8 +1,13 @@
 //! Карточки уведомлений и окно «Уведомления и новости».
 use crate::draw::{fill, rrect, solid};
 use crate::feed::Card;
+use crate::glyphs::line_icon;
 use crate::ui::{palette, Align, Canvas, Fonts, ACCENT};
+use std::collections::HashMap;
 use tiny_skia::*;
+
+/// Обложки по адресу.
+pub type Images = HashMap<String, Pixmap>;
 
 pub const PAD: f32 = 12.0;
 pub const CARD_W: f32 = 340.0;
@@ -51,19 +56,39 @@ fn shadow(cv: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32) {
     let ts = Transform::from_scale(cv.s, cv.s);
     for i in 1..6 {
         let g = i as f32 * 1.8;
-        fill(&mut cv.pm, &rrect(x - g, y - g + 3.0, w + g * 2.0, h + g * 2.0, r + g), &solid(0, 0, 0, 11), ts);
+        fill(&mut cv.pm, &rrect(x - g, y - g + 3.0, w + g * 2.0, h + g * 2.0, r + g), &solid(0, 0, 0, 7), ts);
     }
 }
 
-fn badge(cv: &mut Canvas, source: &str, cx: f32, cy: f32) {
-    let c = tone(source);
-    cv.dot(cx, cy, 19.0, [c[0], c[1], c[2], 255]);
-    let letter = source.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-    cv.text(&letter, cx, cy, 17.0, true, [255, 255, 255], Align::Center);
+/// Обложка игры, а если её нет — значок источника в цветном круге. Центр — (cx, cy).
+fn badge(cv: &mut Canvas, card: &Card, images: &Images, cx: f32, cy: f32, width: f32) {
+    if let Some(img) = images.get(&card.image) {
+        let height = width * img.height() as f32 / img.width() as f32;
+        let (x, y) = (cx - width / 2.0, cy - height / 2.0);
+        let mut paint = Paint::default();
+        paint.anti_alias = true;
+        let k = width * cv.s / img.width() as f32;
+        // узор задаётся в координатах пути, поэтому переводим в логические
+        let tr = Transform::from_row(k / cv.s, 0.0, 0.0, k / cv.s, x, y);
+        paint.shader = Pattern::new(img.as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, tr);
+        fill(&mut cv.pm, &rrect(x, y, width, height, 6.0), &paint, Transform::from_scale(cv.s, cv.s));
+        return;
+    }
+    let c = tone(&card.source);
+    cv.dot(cx, cy, 19.0, [c[0], c[1], c[2], 45]);
+    let glyph = match card.source.as_str() {
+        "Скидки Steam" => 13,
+        "Новости игр" => 14,
+        _ => 17,
+    };
+    let side = (20.0 * cv.s).round() as u32;
+    let icon = line_icon(glyph, side, c);
+    let at = ((cx * cv.s - side as f32 / 2.0).round() as i32, (cy * cv.s - side as f32 / 2.0).round() as i32);
+    cv.pm.draw_pixmap(at.0, at.1, icon.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
 }
 
 /// Стопка всплывающих карточек. `left[i]` — сколько времени у карточки осталось (0..1).
-pub fn toasts(s: f32, dark: bool, fonts: &Fonts, cards: &[(&Card, f32)], hover: Option<usize>) -> Pixmap {
+pub fn toasts(s: f32, dark: bool, fonts: &Fonts, cards: &[(&Card, f32)], images: &Images, hover: Option<usize>) -> Pixmap {
     let n = cards.len().max(1) as f32;
     let (w, h) = (CARD_W + PAD * 2.0, n * CARD_H + (n - 1.0) * GAP + PAD * 2.0);
     let pm = Pixmap::new((w * s).round() as u32, (h * s).round() as u32).unwrap();
@@ -74,14 +99,14 @@ pub fn toasts(s: f32, dark: bool, fonts: &Fonts, cards: &[(&Card, f32)], hover: 
         shadow(&mut cv, x, y, CARD_W, CARD_H, 18.0);
         cv.rect((x, y, CARD_W, CARD_H), 18.0, p.line);
         cv.rect((x + 1.0, y + 1.0, CARD_W - 2.0, CARD_H - 2.0), 17.0, if hover == Some(i) { p.over } else { p.card });
-        badge(&mut cv, &card.source, x + 34.0, y + CARD_H / 2.0);
-        let tx = x + 64.0;
-        let source = cv.fit(&card.source, 11.0, true, CARD_W - 110.0);
+        badge(&mut cv, card, images, x + 44.0, y + CARD_H / 2.0, 64.0);
+        let tx = x + 86.0;
+        let source = cv.fit(&card.source, 11.0, true, CARD_W - 130.0);
         cv.text(&source, tx, y + 17.0, 11.0, true, tone(&card.source), Align::Left);
         cv.text("×", x + CARD_W - 18.0, y + 17.0, 17.0, false, p.dim, Align::Center);
-        let title = cv.fit(&card.title, 13.5, true, CARD_W - 80.0);
+        let title = cv.fit(&card.title, 13.5, true, CARD_W - 100.0);
         cv.text(&title, tx, y + 37.0, 13.5, true, p.main, Align::Left);
-        for (k, line) in wrap(&cv, &card.body, 12.0, false, CARD_W - 80.0, 2).iter().enumerate() {
+        for (k, line) in wrap(&cv, &card.body, 12.0, false, CARD_W - 100.0, 2).iter().enumerate() {
             cv.text(line, tx, y + 56.0 + k as f32 * 16.0, 12.0, false, p.dim, Align::Left);
         }
         let bar = (CARD_W - 40.0) * left.clamp(0.0, 1.0);
@@ -133,7 +158,7 @@ pub fn hit(px: f32, py: f32, scroll: usize, len: usize) -> Option<Hit> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn center(s: f32, dark: bool, fonts: &Fonts, tab: usize, cards: &[Card], scroll: usize, hover: Option<Hit>, loading: bool) -> Pixmap {
+pub fn center(s: f32, dark: bool, fonts: &Fonts, tab: usize, cards: &[Card], scroll: usize, hover: Option<Hit>, loading: bool, images: &Images) -> Pixmap {
     let pm = Pixmap::new((W * s).round() as u32, (H * s).round() as u32).unwrap();
     let mut cv = Canvas { pm, s, fonts };
     let p = palette(dark);
@@ -165,15 +190,15 @@ pub fn center(s: f32, dark: bool, fonts: &Fonts, tab: usize, cards: &[Card], scr
     for (row, (i, card)) in cards.iter().enumerate().skip(scroll).take(VISIBLE).enumerate() {
         let ry = y + 92.0 + row as f32 * ROW;
         cv.rect((x + 10.0, ry + 2.0, w - 20.0, ROW - 4.0), 14.0, if hover == Some(Hit::Row(i)) { p.over } else { p.card });
-        badge(&mut cv, &card.source, x + 38.0, ry + ROW / 2.0);
-        let title = cv.fit(&card.title, 13.0, true, w - 90.0);
-        cv.text(&title, x + 66.0, ry + 22.0, 13.0, true, p.main, Align::Left);
+        badge(&mut cv, card, images, x + 52.0, ry + ROW / 2.0, 68.0);
+        let title = cv.fit(&card.title, 13.0, true, w - 118.0);
+        cv.text(&title, x + 96.0, ry + 22.0, 13.0, true, p.main, Align::Left);
         let sub = match tab {
             0 => format!("{} · {}", card.source, card.body),
             _ => card.body.clone(),
         };
-        let sub = cv.fit(&sub, 11.5, false, w - 90.0);
-        cv.text(&sub, x + 66.0, ry + 43.0, 11.5, false, p.dim, Align::Left);
+        let sub = cv.fit(&sub, 11.5, false, w - 118.0);
+        cv.text(&sub, x + 96.0, ry + 43.0, 11.5, false, p.dim, Align::Left);
     }
     for (kind, label, bx) in [(Hit::Refresh, "Обновить", x + 14.0), (Hit::Clear, "Очистить", x + w / 2.0 + 4.0)] {
         cv.rect((bx, y + h - 46.0, w / 2.0 - 18.0, 34.0), 10.0, if hover == Some(kind) { p.over } else { p.card });

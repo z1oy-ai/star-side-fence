@@ -109,9 +109,9 @@ pub fn render(s: f32, round: f32, style: usize, fonts: &Fonts, lead: &Picture, c
     let w = (H + (full - H) * e).min(full + PAD - 2.0);
     let x0 = if from_right { PAD + full - w } else { PAD };
     let radius = (H / 2.0 * round).max(0.5);
-    for n in (1..=12).rev() {
+    for n in (1..=10).rev() {
         let g = n as f32;
-        fill(&mut cv.pm, &rrect(x0 - g, PAD - g + 6.0, w + g * 2.0, H + g * 2.0, radius + g), &solid(40, 8, 24, 5), ts);
+        fill(&mut cv.pm, &rrect(x0 - g, PAD - g + 4.0, w + g * 2.0, H + g * 2.0, radius + g), &solid(12, 8, 24, 2), ts);
     }
     let body = rrect(x0, PAD, w, H, radius);
     match glass {

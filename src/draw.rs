@@ -145,9 +145,6 @@ pub fn icon(i: usize, s: f32) -> Pixmap {
     let mut pm = Pixmap::new(side, side).unwrap();
     let ts = Transform::from_scale(s, s);
     let white = solid(255, 255, 255, 255);
-    let mut cut = solid(0, 0, 0, 255);
-    cut.blend_mode = BlendMode::Clear;
-    let bar = |pm: &mut Pixmap, p: &Paint, x, y, w, h, r| fill(pm, &rrect(x, y, w, h, r), p, ts);
 
     match i {
         0 => {
@@ -161,53 +158,38 @@ pub fn icon(i: usize, s: f32) -> Pixmap {
             p.close();
             fill(&mut pm, &p.finish().unwrap(), &white, ts);
         }
-        1 => {
-            // календарь
-            let dark = solid(14, 12, 28, 255);
-            bar(&mut pm, &dark, 3.0, 4.5, 22.0, 6.5, 1.5);
-            bar(&mut pm, &dark, 7.5, 2.0, 2.5, 5.0, 1.0);
-            bar(&mut pm, &dark, 18.0, 2.0, 2.5, 5.0, 1.0);
-            bar(&mut pm, &white, 3.0, 11.0, 22.0, 15.0, 1.0);
-            for row in 0..2 {
-                for col in 0..3 {
-                    bar(&mut pm, &cut, 8.0 + col as f32 * 5.0, 15.0 + row as f32 * 5.0, 2.4, 2.4, 0.6);
+        // остальные — контуром той же толщины, что и значки из набора
+        2 => return crate::glyphs::line_icon(3, side, [255, 255, 255]),
+        3 => return crate::glyphs::line_icon(10, side, [255, 255, 255]),
+        5 => return crate::glyphs::line_icon(22, side, [255, 255, 255]),
+        _ => {
+            let pen = Stroke { width: 2.2, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
+            let mut p = PathBuilder::new();
+            let mut dots = PathBuilder::new();
+            if i == 1 {
+                // календарь
+                p.push_path(&rrect(4.5, 5.5, 19.0, 18.0, 4.0));
+                p.move_to(4.5, 11.5);
+                p.line_to(23.5, 11.5);
+                for x in [10.0, 18.0] {
+                    p.move_to(x, 3.0);
+                    p.line_to(x, 7.5);
+                }
+                for x in [9.5, 14.0, 18.5] {
+                    dots.push_circle(x, 17.5, 1.5);
+                }
+            } else {
+                // график
+                p.push_path(&rrect(4.0, 4.0, 20.0, 20.0, 5.0));
+                for (x, y) in [(9.5, 15.0), (14.0, 10.0), (18.5, 17.0)] {
+                    p.move_to(x, y);
+                    p.line_to(x, 19.0);
                 }
             }
-        }
-        2 => {
-            // чат
-            fill(&mut pm, &circle(14.0, 14.0, 12.0), &white, ts);
-            bar(&mut pm, &white, 2.0, 14.0, 12.0, 12.0, 1.0);
-            for n in 0..3 {
-                bar(&mut pm, &cut, 8.0 + n as f32 * 5.0, 12.8, 2.6, 2.6, 0.8);
+            pm.stroke_path(&p.finish().unwrap(), &white, &pen, ts, None);
+            if let Some(d) = dots.finish() {
+                pm.fill_path(&d, &white, FillRule::Winding, ts, None);
             }
-        }
-        3 => {
-            // папка
-            let mut p = PathBuilder::new();
-            p.move_to(2.0, 4.0);
-            p.line_to(11.5, 4.0);
-            p.line_to(14.5, 7.5);
-            p.line_to(26.0, 7.5);
-            p.line_to(26.0, 24.0);
-            p.line_to(2.0, 24.0);
-            p.close();
-            fill(&mut pm, &p.finish().unwrap(), &white, ts);
-            bar(&mut pm, &cut, 8.0, 16.5, 12.0, 2.4, 1.0);
-        }
-        5 => {
-            // документ — для программ и файлов без своего значка
-            bar(&mut pm, &white, 6.0, 2.0, 16.0, 24.0, 2.5);
-            for n in 0..3 {
-                bar(&mut pm, &cut, 9.0, 9.0 + n as f32 * 5.0, 10.0, 2.4, 1.0);
-            }
-        }
-        _ => {
-            // график
-            bar(&mut pm, &white, 3.0, 3.0, 22.0, 22.0, 1.5);
-            bar(&mut pm, &cut, 8.0, 12.0, 2.6, 9.0, 1.0);
-            bar(&mut pm, &cut, 13.0, 8.0, 2.6, 13.0, 1.0);
-            bar(&mut pm, &cut, 18.0, 16.0, 2.6, 5.0, 1.0);
         }
     }
     pm
@@ -321,8 +303,8 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
         None => rrect(PAD, PAD, W, h, radius.max(0.5)),
     };
     // мягкая тень: несколько полупрозрачных обводок
-    for n in (1..=10).rev() {
-        stroke(&mut pm, &body, &solid(10, 8, 30, 6), n as f32 * 2.0, Transform::from_translate(0.0, 2.0).post_scale(s, s));
+    for n in (1..=8).rev() {
+        stroke(&mut pm, &body, &solid(10, 8, 30, 3), n as f32 * 2.0, Transform::from_translate(0.0, 2.0).post_scale(s, s));
     }
     let mut clear = solid(0, 0, 0, 0);
     clear.blend_mode = BlendMode::Source;
@@ -347,19 +329,19 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
         }
     } else {
         let stops: &[(f32, [u8; 4])] = if f.dark {
-            &[(0.0, [42, 40, 44, 245]), (0.35, [28, 27, 34, 245]), (0.72, [15, 14, 40, 245]), (1.0, [92, 30, 40, 245])]
+            &[(0.0, [44, 42, 52, 244]), (1.0, [22, 21, 30, 244])]
         } else {
-            &[(0.0, [186, 182, 214, 225]), (0.35, [128, 134, 214, 210]), (0.7, [52, 52, 150, 215]), (1.0, [62, 32, 78, 225])]
+            &[(0.0, [138, 134, 184, 232]), (0.45, [96, 92, 156, 232]), (1.0, [52, 46, 100, 238])]
         };
         // градиент задан в пикселях окна, поэтому путь масштабируем заранее
         fill(&mut pm, &body_px, &vgrad(PAD * s, (PAD + h) * s, stops), Transform::identity());
         let rim_stops: &[(f32, [u8; 4])] = if f.dark {
-            &[(0.0, [255, 255, 255, 55]), (0.5, [255, 255, 255, 15]), (1.0, [255, 140, 140, 60])]
+            &[(0.0, [255, 255, 255, 40]), (1.0, [255, 255, 255, 14])]
         } else {
-            &[(0.0, [255, 255, 255, 230]), (0.45, [255, 255, 255, 70]), (1.0, [235, 190, 255, 190])]
+            &[(0.0, [255, 255, 255, 120]), (1.0, [255, 255, 255, 40])]
         };
         let edge = rrect(PAD + 0.75, PAD + 0.75, W - 1.5, h - 1.5, radius.max(0.5)).transform(ts).unwrap();
-        stroke(&mut pm, &edge, &vgrad(PAD * s, (PAD + h) * s, rim_stops), 1.5 * s, Transform::identity());
+        stroke(&mut pm, &edge, &vgrad(PAD * s, (PAD + h) * s, rim_stops), 1.0 * s, Transform::identity());
     }
     // цвет значков на однотонной панели у края
     let flat = f.dock.is_some() || f.glass.is_some();
@@ -454,7 +436,7 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
         } else if glyph && inverted && hv > 0.5 {
             tint(&mut ic, [30, 24, 34]);
         } else if glyph && f.dark && i > 0 {
-            opacity *= 0.65;
+            opacity *= 0.82;
         }
         let x = (cx + shift) * s - ic.width() as f32 / 2.0;
         let y = cy * s - ic.height() as f32 / 2.0;
