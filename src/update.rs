@@ -53,7 +53,6 @@ mod imp {
     use sha2::{Digest, Sha256};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
-    use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     enum Outcome {
@@ -116,12 +115,15 @@ mod imp {
         });
     }
 
-    unsafe fn ask(hwnd: HWND, text: &str, flags: u32) -> i32 {
-        MessageBoxW(hwnd, wide(text).as_ptr(), wide("Star Side Fence").as_ptr(), flags | MB_TOPMOST)
+    /// Без окна-владельца: иначе панель не отвечает, пока вопрос открыт.
+    /// Так он ещё и виден на панели задач и выходит вперёд.
+    unsafe fn ask(text: &str, flags: u32) -> i32 {
+        let flags = flags | MB_TOPMOST | MB_SETFOREGROUND;
+        MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide("Star Side Fence").as_ptr(), flags)
     }
 
     /// Вызывается в потоке окна, когда фоновая работа что-то принесла.
-    pub unsafe fn handle(hwnd: HWND) {
+    pub unsafe fn handle() {
         if ASKING.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -135,7 +137,7 @@ mod imp {
                         r.version,
                         env!("CARGO_PKG_VERSION")
                     );
-                    if ask(hwnd, &text, MB_YESNO | MB_ICONINFORMATION) == IDYES {
+                    if ask(&text, MB_YESNO | MB_ICONINFORMATION) == IDYES {
                         download(r);
                     } else if let Ok(mut s) = SKIPPED.lock() {
                         *s = r.version;
@@ -144,15 +146,15 @@ mod imp {
             }
             Some(Outcome::Latest) => {
                 let text = format!("У вас последняя версия ({}).", env!("CARGO_PKG_VERSION"));
-                ask(hwnd, &text, MB_ICONINFORMATION);
+                ask(&text, MB_ICONINFORMATION);
             }
             Some(Outcome::Failed(text)) => {
-                ask(hwnd, text, MB_ICONWARNING);
+                ask(text, MB_ICONWARNING);
             }
             // установщик сам попросит права и закроет старую программу
             Some(Outcome::Ready(file)) => {
                 if !win::run_verb("open", &file.to_string_lossy(), "/SILENT /SP- /SUPPRESSMSGBOXES /NORESTART") {
-                    ask(hwnd, "Не удалось запустить установщик.", MB_ICONWARNING);
+                    ask("Не удалось запустить установщик.", MB_ICONWARNING);
                 }
             }
             None => {}

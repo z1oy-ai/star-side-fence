@@ -1184,7 +1184,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_UPDATE => {
-            update::handle(hwnd);
+            update::handle();
             0
         }
         WM_TIMER if wp == TIMER_HOVER => {
