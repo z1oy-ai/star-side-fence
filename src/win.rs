@@ -2,7 +2,7 @@ use crate::config::{Anim, Config, Theme};
 use crate::items::{self, Item, Kind};
 use crate::ui::View;
 use crate::glass::Glass;
-use crate::{actions, hide, notify, sources, tray, update};
+use crate::{actions, hide, notify, pacer, sources, tray, update};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use crate::{draw, folder, group, settings, shell, tip};
 use std::rc::Rc;
@@ -41,6 +41,7 @@ struct State {
     drag_from: Option<(POINT, POINT)>, // курсор и окно в момент нажатия
     dragged: bool,
     tick: Option<Instant>, // идёт анимация
+    fx: Option<Instant>,   // прошлый такт эффектов
     pull: (f32, f32),      // сдвиг окна к курсору, пиксели
     drop: draw::Drop,
     speed: f32,            // скорость капли
@@ -56,6 +57,7 @@ thread_local! {
     static MANUAL: Cell<bool> = const { Cell::new(false) }; // спрятана из трея
     static SHOW_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) }; // показана из трея
     static STAR: std::cell::RefCell<Option<(String, Option<Rc<tiny_skia::Pixmap>>)>> = const { std::cell::RefCell::new(None) };
+    static BACK: Cell<Option<tiny_skia::Pixmap>> = const { Cell::new(None) };
     static BASE: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // место без прилипания
     static GLASS_OK: Cell<bool> = const { Cell::new(true) };
     static DOCK_LEFT: Cell<bool> = const { Cell::new(true) };
@@ -545,9 +547,9 @@ unsafe fn tray_toggle(hwnd: HWND) {
 }
 
 /// Такт эффектов: тянемся к курсору, двигаем каплю, следим за фоном.
-unsafe fn effects(hwnd: HWND) {
+unsafe fn effects(hwnd: HWND) -> bool {
     if IsWindowVisible(hwnd) == 0 {
-        return;
+        return false;
     }
     let c = config();
     let mut cur = POINT { x: 0, y: 0 };
@@ -575,9 +577,14 @@ unsafe fn effects(hwnd: HWND) {
         } else {
             (0.0, 0.0)
         };
+        // f — сколько «обычных тактов» по 25 мс прошло с прошлого кадра
+        let time = Instant::now();
+        let f = st.fx.map_or(1.0, |t| (time - t).as_secs_f32() / 0.025).clamp(0.05, 2.0);
+        st.fx = Some(time);
         let old = (st.pull.0.round() as i32, st.pull.1.round() as i32);
-        st.pull.0 += (want.0 - st.pull.0) * 0.28;
-        st.pull.1 += (want.1 - st.pull.1) * 0.28;
+        let ease = 1.0 - 0.72f32.powf(f);
+        st.pull.0 += (want.0 - st.pull.0) * ease;
+        st.pull.1 += (want.1 - st.pull.1) * ease;
         let now = (st.pull.0.round() as i32, st.pull.1.round() as i32);
 
         // капля под курсором
@@ -593,22 +600,25 @@ unsafe fn effects(hwnd: HWND) {
                 st.drop.y = goal;
                 st.speed = 0.0;
             }
-            st.speed = (st.speed + (goal - st.drop.y) * 0.2) * 0.68;
-            st.drop.y += st.speed;
+            st.speed = (st.speed + (goal - st.drop.y) * 0.2 * f) * 0.68f32.powf(f);
+            st.drop.y += st.speed * f;
             st.drop.x = cx + (lx - cx) * 0.18 * k;
-            st.drop.alpha = (st.drop.alpha + 0.2).min(1.0);
+            st.drop.alpha = (st.drop.alpha + 0.2 * f).min(1.0);
         } else {
-            st.speed *= 0.6;
-            st.drop.alpha = (st.drop.alpha - 0.15).max(0.0);
+            st.speed *= 0.6f32.powf(f);
+            st.drop.alpha = (st.drop.alpha - 0.15 * f).max(0.0);
         }
         st.drop.stretch = (st.speed.abs() * 1.6).min(16.0);
         dirty |= c.star_idle > 0;
         if (before.y - st.drop.y).abs() > 0.1 || (before.x - st.drop.x).abs() > 0.1 || before.alpha != st.drop.alpha {
             dirty = true;
         }
-        Some((old != now, (base.0 + now.0, base.1 + now.1), dirty))
+        let pulling = (want.0 - st.pull.0).abs() > 0.3 || (want.1 - st.pull.1).abs() > 0.3;
+        // во время открытия панель и так перерисовывается каждый кадр
+        let active = st.tick.is_none() && (dirty || pulling || old != now);
+        Some((old != now, (base.0 + now.0, base.1 + now.1), dirty && st.tick.is_none(), active))
     });
-    let Some((moved, to, mut dirty)) = next else { return };
+    let Some((moved, to, mut dirty, active)) = next else { return false };
     if moved {
         move_window(hwnd, to.0, to.1);
         dirty |= c.glass > 0;
@@ -624,6 +634,7 @@ unsafe fn effects(hwnd: HWND) {
     if dirty {
         STATE.with_borrow(|st| repaint(hwnd, st));
     }
+    active
 }
 
 /// Масштаб панели: DPI × базовый размер × ползунок, но не выше экрана.
@@ -817,7 +828,10 @@ unsafe fn repaint(hwnd: HWND, st: &State) {
             }
         }
     }));
-    let back = backdrop(hwnd, st.scale);
+    let back = match BACK.take() {
+        Some(b) if st.tick.is_some() && b.width() == draw::size(st.scale, count(), c.spacing).0 => Some(b),
+        _ => backdrop(hwnd, st.scale),
+    };
     let pm = draw::render(st.scale, &draw::Frame {
         glass: back.as_ref().map(|b| (glass_of(&c), b)),
         drop: (c.magnet > 0.0).then_some(st.drop),
@@ -838,6 +852,7 @@ unsafe fn repaint(hwnd: HWND, st: &State) {
         pressed: st.pressed,
     });
     present(hwnd, &pm);
+    BACK.set(back.filter(|_| st.tick.is_some()));
 }
 
 /// Показывает картинку в «слоёном» окне с прозрачностью.
@@ -862,7 +877,7 @@ pub unsafe fn present(hwnd: HWND, pm: &tiny_skia::Pixmap) {
 unsafe fn animate(hwnd: HWND, st: &mut State) {
     if st.tick.is_none() {
         st.tick = Some(Instant::now());
-        SetTimer(hwnd, TIMER, 10, None);
+        pacer::start(hwnd, TIMER);
     }
 }
 
@@ -1137,7 +1152,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_TIMER if wp == TIMER_FX => {
-            effects(hwnd);
+            // пока что-то движется, кадры идут вместе с экраном, иначе — редкая проверка
+            if effects(hwnd) {
+                pacer::start(hwnd, TIMER_FX);
+                pacer::done(hwnd, TIMER_FX);
+            } else {
+                pacer::stop(hwnd, TIMER_FX);
+            }
             0
         }
         WM_TIMER if wp == TIMER_FEED => {
@@ -1176,7 +1197,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 done
             });
             if done {
-                KillTimer(hwnd, TIMER);
+                pacer::stop(hwnd, TIMER);
+            } else {
+                pacer::done(hwnd, TIMER);
             }
             0
         }

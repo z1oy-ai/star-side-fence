@@ -423,10 +423,14 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
         if is_down {
             k *= 0.88;
         }
+        // пока значок движется или растёт, рисуем его вдвое крупнее и плавно уменьшаем:
+        // иначе он прыгает по целым пикселям
+        let moving = (k - 1.0).abs() > 0.001 || (f.t > 0.0 && f.t < 1.0) || (i == 0 && f.star_idle > 0);
+        let fine = if moving { s * 2.0 } else { s };
         let (mut ic, glyph) = match f.faces[i] {
-            Face::Glyph(g) => (icon(g, s * k.max(0.05)), true),
-            Face::Line(n) => (icon(LINE + n, s * k.max(0.05)), true),
-            Face::Image(img) => (scaled(img, s * k.max(0.05)), false),
+            Face::Glyph(g) => (icon(g, fine), true),
+            Face::Line(n) => (icon(LINE + n, fine), true),
+            Face::Image(img) => (scaled(img, fine), false),
         };
         let mut opacity = alpha;
         if let Some(ink) = ink {
@@ -438,10 +442,17 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
         } else if glyph && f.dark && i > 0 {
             opacity *= 0.82;
         }
-        let x = (cx + shift) * s - ic.width() as f32 / 2.0;
-        let y = cy * s - ic.height() as f32 / 2.0;
+
         let pp = PixmapPaint { opacity, quality: FilterQuality::Bilinear, ..PixmapPaint::default() };
-        let mut tr = Transform::from_translate(x.round(), y.round());
+        let mut tr = if moving {
+            let q = k.max(0.05) * s / fine;
+            let (w, h) = (ic.width() as f32 / 2.0, ic.height() as f32 / 2.0);
+            Transform::from_row(q, 0.0, 0.0, q, (cx + shift) * s - w * q, cy * s - h * q)
+        } else {
+            let x = (cx + shift) * s - ic.width() as f32 / 2.0;
+            let y = cy * s - ic.height() as f32 / 2.0;
+            Transform::from_translate(x.round(), y.round())
+        };
         let mut pp = pp;
         if i == 0 {
             let (m, fade) = star_motion(f, cx * s, cy * s, s);

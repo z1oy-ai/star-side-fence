@@ -1,4 +1,5 @@
 //! Окно настроек: без системной рамки, всё рисуется в `ui`.
+use crate::pacer;
 use crate::config::Slider;
 use crate::actions::ACTIONS;
 use crate::items::Look;
@@ -112,7 +113,7 @@ fn go(view: View) {
 fn animate() {
     SINCE.set(Some(Instant::now()));
     unsafe {
-        SetTimer(current(), 1, 15, None);
+        pacer::start(current(), 1);
         refresh();
     }
 }
@@ -645,9 +646,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER => {
             refresh();
             if SINCE.get().is_none_or(|t| t.elapsed().as_secs_f32() > 0.25) {
-                KillTimer(hwnd, wp);
+                pacer::stop(hwnd, wp);
                 SINCE.set(None);
             }
+            pacer::done(hwnd, wp);
             0
         }
         WM_CAPTURECHANGED => {

@@ -1,4 +1,5 @@
 //! Окно мини-группы: горизонтальное меню рядом с кнопкой.
+use crate::pacer;
 use crate::group_ui::{self as view, Cell, Hit, Picture};
 use crate::win::{self, wide, Loaded};
 use crate::{folder, settings, ui};
@@ -122,7 +123,7 @@ unsafe fn show(index: usize, anchor: RECT, by_hover: bool) {
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
     }
-    SetTimer(hwnd, 1, 10, None);
+    pacer::start(hwnd, 1);
 }
 
 unsafe fn repaint(hwnd: HWND) {
@@ -209,7 +210,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                         s.hover = hover;
                         s.tick = Instant::now();
-                        SetTimer(hwnd, 1, 10, None);
+                        pacer::start(hwnd, 1);
                     }
                 }
             });
@@ -259,7 +260,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             });
             repaint(hwnd);
             if done {
-                KillTimer(hwnd, 1);
+                pacer::stop(hwnd, 1);
+            } else {
+                pacer::done(hwnd, 1);
             }
             0
         }

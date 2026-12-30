@@ -33,6 +33,8 @@ mod tip;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
+mod pacer;
+#[cfg(windows)]
 mod notify;
 #[cfg(windows)]
 mod win;

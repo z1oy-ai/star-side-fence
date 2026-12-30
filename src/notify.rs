@@ -2,7 +2,7 @@
 use crate::feed::{self, Card};
 use crate::feed_ui::{self as view, Hit};
 use crate::win::{self, wide};
-use crate::{net, settings};
+use crate::{net, pacer, settings};
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void, CString};
 use std::ptr::{null, null_mut};
@@ -293,7 +293,7 @@ unsafe fn show_toasts() {
     if hwnd.is_null() {
         return;
     }
-    SetTimer(hwnd, 1, 16, None);
+    pacer::start(hwnd, 1); // выезд — каждый кадр
     paint_toasts(hwnd);
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 }
@@ -330,6 +330,7 @@ unsafe fn toast_under(hwnd: HWND, lp: LPARAM) -> Option<(usize, bool)> {
 
 fn leave(hwnd: HWND) {
     unsafe {
+        pacer::stop(hwnd, 1);
         KillTimer(hwnd, 1);
         ShowWindow(hwnd, SW_HIDE);
     }
@@ -350,6 +351,13 @@ unsafe extern "system" fn toast_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 leave(hwnd);
             } else {
                 paint_toasts(hwnd);
+                // выехали — дальше хватит редкого таймера для полоски времени
+                if STATE.with_borrow(|st| st.toasts.iter().all(|t| t.born.elapsed().as_secs_f32() > 0.4)) {
+                    pacer::stop(hwnd, 1);
+                    SetTimer(hwnd, 1, 33, None);
+                } else {
+                    pacer::done(hwnd, 1);
+                }
             }
             0
         }
