@@ -14,7 +14,7 @@ foreach ($i in 1..30) {
   Start-Sleep -Seconds 2
   if ($p.HasExited) { "EXITED code $($p.ExitCode)"; break }
   if ($i % 3 -eq 0) { [W]::SetCursorPos(40, 300) | Out-Null } else { [W]::SetCursorPos(600, 300) | Out-Null }
-  $h = [W]::FindWindow("SidebarWidget", $null)
+  $h = [W]::FindWindow("SidebarWidget", [NullString]::Value)
   $r = [IntPtr]::Zero
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $ok = [W]::SendMessageTimeout($h, 0, 0, 0, 0, 4000, [ref]$r)
