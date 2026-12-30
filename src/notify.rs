@@ -481,7 +481,7 @@ unsafe fn center_under(hwnd: HWND, lp: LPARAM) -> Option<Hit> {
     let s = GetDpiForWindow(hwnd) as f32 / 96.0;
     let x = (lp & 0xffff) as i16 as f32 / s;
     let y = ((lp >> 16) & 0xffff) as i16 as f32 / s;
-    STATE.with_borrow(|st| view::hit(x, y, st.scroll, shown(st).len()))
+    STATE.with_borrow(|st| view::hit(x, y, st.tab, st.scroll, shown(st).len()))
 }
 
 unsafe extern "system" fn center_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {

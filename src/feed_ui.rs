@@ -16,7 +16,7 @@ pub const GAP: f32 = 4.0;
 pub const W: f32 = 400.0;
 pub const H: f32 = 500.0;
 pub const ROW: f32 = 66.0;
-pub const VISIBLE: usize = 6;
+pub const VISIBLE: usize = 5; // шестая строка залезала на кнопки
 pub const TABS: [&str; 3] = ["Уведомления", "Скидки", "Новости"];
 
 /// Цвет кружка по источнику.
@@ -137,7 +137,7 @@ pub enum Hit {
     Close,
 }
 
-pub fn hit(px: f32, py: f32, scroll: usize, len: usize) -> Option<Hit> {
+pub fn hit(px: f32, py: f32, tab: usize, scroll: usize, len: usize) -> Option<Hit> {
     let (x, y) = (px - PAD, py - PAD);
     let inner = W - PAD * 2.0;
     if (12.0..40.0).contains(&y) && x > inner - 40.0 {
@@ -152,7 +152,8 @@ pub fn hit(px: f32, py: f32, scroll: usize, len: usize) -> Option<Hit> {
         return (i < len).then_some(Hit::Row(i));
     }
     if y > H - PAD * 2.0 - 46.0 && y < H - PAD * 2.0 - 12.0 && (14.0..inner - 14.0).contains(&x) {
-        return Some(if x < inner / 2.0 { Hit::Refresh } else { Hit::Clear });
+        // «Очистить» есть только у уведомлений
+        return Some(if tab == 0 && x >= inner / 2.0 { Hit::Clear } else { Hit::Refresh });
     }
     None
 }
@@ -200,9 +201,31 @@ pub fn center(s: f32, dark: bool, fonts: &Fonts, tab: usize, cards: &[Card], scr
         let sub = cv.fit(&sub, 11.5, false, w - 118.0);
         cv.text(&sub, x + 96.0, ry + 43.0, 11.5, false, p.dim, Align::Left);
     }
-    for (kind, label, bx) in [(Hit::Refresh, "Обновить", x + 14.0), (Hit::Clear, "Очистить", x + w / 2.0 + 4.0)] {
-        cv.rect((bx, y + h - 46.0, w / 2.0 - 18.0, 34.0), 10.0, if hover == Some(kind) { p.over } else { p.card });
-        cv.text(label, bx + (w / 2.0 - 18.0) / 2.0, y + h - 29.0, 12.5, true, p.main, Align::Center);
+    let refresh = if loading { "Обновляю…" } else { "Обновить" };
+    let half = w / 2.0 - 18.0;
+    let mut bottom = vec![(Hit::Refresh, refresh, x + 14.0, if tab == 0 { half } else { w - 28.0 })];
+    if tab == 0 {
+        bottom.push((Hit::Clear, "Очистить", x + w / 2.0 + 4.0, half));
+    }
+    for (kind, label, bx, bw) in bottom {
+        cv.rect((bx, y + h - 46.0, bw, 34.0), 10.0, if hover == Some(kind) { p.over } else { p.card });
+        cv.text(label, bx + bw / 2.0, y + h - 29.0, 12.5, true, p.main, Align::Center);
     }
     cv.pm
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Кнопки внизу должны нажиматься и при длинном списке.
+    #[test]
+    fn bottom_buttons_are_not_covered() {
+        let y = H - PAD - 29.0;
+        for len in [0, 3, 30] {
+            assert_eq!(hit(PAD + 60.0, y, 0, 0, len), Some(Hit::Refresh));
+            assert_eq!(hit(W - PAD - 60.0, y, 0, 0, len), Some(Hit::Clear));
+            assert_eq!(hit(W - PAD - 60.0, y, 1, 0, len), Some(Hit::Refresh));
+        }
+    }
 }
