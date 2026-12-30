@@ -7,33 +7,39 @@ public class W {
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, IntPtr e);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
   public struct R { public int l, t, r, b; }
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 }
 "@
 $cdb = "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
 "cdb: $(Test-Path $cdb)"
 function Ping($h) { $r=[IntPtr]::Zero; [W]::SendMessageTimeout($h,0,0,0,0,5000,[ref]$r) -ne [IntPtr]::Zero }
-foreach ($cfg in @("glass=0`ncover=2", "glass=1`ncover=2", "glass=2`ncover=1", "glass=3`ncover=0`ndock=1")) {
-  Set-Content "$env:APPDATA\sidebar_settings.txt" $cfg
-  $p = Start-Process -PassThru .\target\release\star-side-fence.exe
-  Start-Sleep 12
-  $h = [W]::FindWindow("SidebarWidget", [NullString]::Value)
-  $rc = New-Object W+R; [W]::GetWindowRect($h, [ref]$rc) | Out-Null
-  "== $($cfg -replace "`n",' ') rect=$($rc.l),$($rc.t),$($rc.r),$($rc.b)"
-  $x = [int](($rc.l + $rc.r) / 2); $y = $rc.t + 50
-  $ok = $true
-  foreach ($i in 1..12) {
-    [W]::SetCursorPos($x, $y) | Out-Null
-    [W]::mouse_event(2,0,0,0,0); [W]::mouse_event(4,0,0,0,0)
-    Start-Sleep -Milliseconds 800
-    foreach ($k in 1..6) { [W]::SetCursorPos($x, $y + $k * 70) | Out-Null; Start-Sleep -Milliseconds 150 }
-    $ok = Ping $h
-    if (-not $ok -or $p.HasExited) { break }
-  }
-  $p.Refresh()
-  "answer=$ok exited=$($p.HasExited) code=$($p.ExitCode) cpu=$($p.CPU) mem=$($p.WorkingSet64)"
-  if (-not $p.HasExited) {
-    if (-not $ok) { & $cdb -p $p.Id -y "$PWD\target\release" -c "~*kc 40; qd" }
-    Stop-Process -Id $p.Id -Force
-    Start-Sleep 2
-  }
+[W]::SetProcessDPIAware() | Out-Null
+function Click($x,$y) { [W]::SetCursorPos($x,$y)|Out-Null; Start-Sleep -Milliseconds 300; [W]::mouse_event(2,0,0,0,0); [W]::mouse_event(4,0,0,0,0) }
+function Drag($x,$y,$dx,$dy) { [W]::SetCursorPos($x,$y)|Out-Null; Start-Sleep -Milliseconds 300; [W]::mouse_event(2,0,0,0,0); foreach($i in 1..10){ [W]::SetCursorPos($x+[int]($dx*$i/10), $y+[int]($dy*$i/10))|Out-Null; [W]::mouse_event(1,0,0,0,0); Start-Sleep -Milliseconds 40 }; [W]::mouse_event(4,0,0,0,0) }
+function Edge { Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1 }
+function Show($label) { $e = Edge; if (-not $e) { "$label : no edge window"; return }; $r = New-Object W+R; [W]::GetWindowRect($e.MainWindowHandle,[ref]$r)|Out-Null; "$label : $($r.r-$r.l)x$($r.b-$r.t) at $($r.l),$($r.t) title=$($e.MainWindowTitle)"; return }
+Set-Content "$env:APPDATA\sidebar_settings.txt" "cover=0`nnews=0`nnotify=0"
+Set-Content "$env:APPDATA\sidebar_feed.txt" "1"
+$p = Start-Process -PassThru .\target\release\star-side-fence.exe
+Start-Sleep 5
+$h = [W]::FindWindow("SidebarWidget", [NullString]::Value)
+$rc = New-Object W+R; [W]::GetWindowRect($h, [ref]$rc) | Out-Null
+$x = [int](($rc.l + $rc.r) / 2)
+Click $x ($rc.t + 45)
+Start-Sleep 2
+[W]::GetWindowRect($h, [ref]$rc) | Out-Null
+"panel $($rc.l),$($rc.t),$($rc.r),$($rc.b)"
+Get-Content "$env:APPDATA\sidebar_items.txt" -ErrorAction SilentlyContinue
+# кнопка чата — последняя
+Click $x ($rc.b - 55)
+Start-Sleep 15
+Show "opened"
+$e = Edge
+if ($e) {
+  $r = New-Object W+R; [W]::GetWindowRect($e.MainWindowHandle,[ref]$r)|Out-Null
+  Drag ($r.r-3) ([int](($r.t+$r.b)/2)) 150 0;  Start-Sleep 1; Show "after right drag"
+  Drag ([int](($r.l+$r.r)/2)) ($r.b-3) 0 -200; Start-Sleep 1; Show "after bottom drag"
+  Drag ($r.r-12) ([int](($r.t+$r.b)/2)) 150 0;  Start-Sleep 1; Show "after inner drag"
+  Click ([int]($r.l+150)) ($r.t+15); [W]::mouse_event(2,0,0,0,0); [W]::mouse_event(4,0,0,0,0); Start-Sleep 1; Show "after title double click"
 }
+Stop-Process -Id $p.Id -Force
