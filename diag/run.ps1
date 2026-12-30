@@ -41,12 +41,20 @@ if ($e) {
   Drag ([int](($r.l+$r.r)/2)) ($r.b-3) 0 (-150); Start-Sleep 1; Show "after bottom drag"
   Drag ($r.r-12) ([int](($r.t+$r.b)/2)) 150 0;  Start-Sleep 1; Show "after inner drag"
   Click ([int]($r.l+150)) ($r.t+15); [W]::mouse_event(2,0,0,0,0); [W]::mouse_event(4,0,0,0,0); Start-Sleep 1; Show "after title double click"
+  foreach ($off in 1,3,5,7,9) {
+  $e = Edge; if (-not $e) { break }
+  $r = New-Object W+R; [W]::GetWindowRect($e.MainWindowHandle,[ref]$r)|Out-Null
+  Drag ($r.r-$off) (($r.t+$r.b)/2) 100 0; Start-Sleep 1; Show "locked drag right-$off"
+}
+  $e = Edge; $r = New-Object W+R; [W]::GetWindowRect($e.MainWindowHandle,[ref]$r)|Out-Null; Drag (($r.l+$r.r)/2) ($r.t+15) 120 60; Start-Sleep 1; Show "locked moved by title"
 }
 Stop-Process -Id $p.Id -Force
 Stop-Process -Name msedge -Force -ErrorAction SilentlyContinue; Start-Sleep 3
 Start-Process "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" "--app=https://claude.ai/new --user-data-dir=$env:TEMP\control --window-size=440,700 --window-position=104,20 --no-first-run"
 Start-Sleep 12
 Show "control opened"
-$e = Edge
-$r = New-Object W+R; [W]::GetWindowRect($e.MainWindowHandle,[ref]$r)|Out-Null
-Drag ($r.r-9) (($r.t+$r.b)/2) 150 0; Start-Sleep 1; Show "control after drag"
+foreach ($off in 1,3,5,7,9) {
+  $e = Edge; if (-not $e) { break }
+  $r = New-Object W+R; [W]::GetWindowRect($e.MainWindowHandle,[ref]$r)|Out-Null
+  Drag ($r.r-$off) (($r.t+$r.b)/2) 100 0; Start-Sleep 1; Show "control drag right-$off"
+}
