@@ -490,6 +490,17 @@ fn add_feed_button() {
     }
 }
 
+/// Один раз добавляет на панель кнопку чата Claude.
+fn add_claude_button() {
+    if !read("sidebar_claude.txt").is_empty() {
+        return;
+    }
+    write("sidebar_claude.txt", "1");
+    if loaded().len() < items::MAX_ITEMS {
+        add_item(Item::new(Kind::Action, "claude"));
+    }
+}
+
 /// Прямоугольник самой панели (без тени) на экране.
 pub unsafe fn panel_rect() -> RECT {
     let (s, t) = STATE.with_borrow(|st| (st.scale, st.t));
@@ -729,6 +740,7 @@ pub unsafe fn launch(item: &Item, at: RECT) {
             shell(&item.path);
         }
         Kind::Action if item.path == "feed" => notify::toggle(at),
+        Kind::Action if item.path == "claude" => crate::claude::toggle(),
         Kind::Action => actions::run(&item.path),
         Kind::Group => {}
     }
@@ -1322,6 +1334,7 @@ pub fn run() {
         SetTimer(hwnd, TIMER_UPDATE, 8000, None);
         SetTimer(hwnd, TIMER_FEED, 1000, None);
         add_feed_button();
+        add_claude_button();
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         notify::start();
 

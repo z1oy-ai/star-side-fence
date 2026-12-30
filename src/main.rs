@@ -19,6 +19,8 @@ mod group_ui;
 mod items;
 mod ui;
 #[cfg(windows)]
+mod claude;
+#[cfg(windows)]
 mod net;
 #[cfg(windows)]
 mod folder;

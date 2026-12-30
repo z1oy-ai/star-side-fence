@@ -84,9 +84,13 @@ mod tests {
     }
 }
 
+/// Значок кнопки Claude: облачко с искрой. Номер вне набора, чтобы не сдвигать выбранные значки.
+pub const AI_CHAT: usize = 1000;
+const AI_CHAT_PATH: &str = "M 12 3.5 Q 21 3.5 21 12 Q 21 20.5 12 20.5 L 4 20.5 5.5 16.5 Q 3 14.5 3 12 Q 3 3.5 12 3.5 Z M 12 7.5 Q 12.8 11.2 16.5 12 Q 12.8 12.8 12 16.5 Q 11.2 12.8 7.5 12 Q 11.2 11.2 12 7.5 Z";
+
 /// Значок `n`, нарисованный цветом `color` на квадрате `side`×`side` пикселей.
 pub fn line_icon(n: usize, side: u32, color: [u8; 3]) -> Pixmap {
-    if n >= GLYPHS.len() {
+    if n >= GLYPHS.len() && n != AI_CHAT {
         return solid_icon(n - GLYPHS.len(), side, color);
     }
     let side = side.max(1);
@@ -95,7 +99,8 @@ pub fn line_icon(n: usize, side: u32, color: [u8; 3]) -> Pixmap {
     let paint = solid(color[0], color[1], color[2], 255);
     let mut path = PathBuilder::new();
     let mut dots = PathBuilder::new();
-    let mut words = GLYPHS[n % GLYPHS.len()].split_whitespace().peekable();
+    let d = if n == AI_CHAT { AI_CHAT_PATH } else { GLYPHS[n % GLYPHS.len()] };
+    let mut words = d.split_whitespace().peekable();
     let mut cmd = "";
     while let Some(&w) = words.peek() {
         if w.parse::<f32>().is_err() {
