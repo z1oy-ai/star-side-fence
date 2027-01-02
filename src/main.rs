@@ -3,6 +3,8 @@
 
 mod config;
 mod actions;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod auth;
 mod draw;
 mod glass;
 #[cfg(not(windows))]

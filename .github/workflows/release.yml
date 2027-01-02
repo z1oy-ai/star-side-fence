@@ -20,7 +20,11 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Build
-        run: cargo build --release --locked
+        env:
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+        run: |
+          if (-not $env:GOOGLE_CLIENT_SECRET) { throw "Нет секрета GOOGLE_CLIENT_SECRET" }
+          cargo build --release --locked
 
       - name: Build installer
         shell: pwsh

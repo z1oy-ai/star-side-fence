@@ -28,6 +28,7 @@ const TIMER_UPDATE: usize = 4;
 const TIMER_FEED: usize = 6; // уведомления и новости
 const WM_UPDATE: u32 = WM_APP + 2;
 const TIMER_HIDE: usize = 5;
+const WM_ACCOUNT: u32 = WM_APP + 4;
 const BASE_SIZE: f32 = 0.75; // «100%» на ползунке
 
 #[derive(Default)]
@@ -81,6 +82,9 @@ fn load(item: Item) -> Loaded {
     let image = custom.or_else(|| match item.kind {
         Kind::File if item.glyph().is_none() => {
             shell::load_image(&item.path).or_else(|| shell::system_icon(&item.path, false, 64))
+        }
+        Kind::Action if item.path == "account" && item.glyph().is_none() => {
+            data_file(crate::auth::AVATAR).and_then(|f| shell::load_image(&f.to_string_lossy()))
         }
         _ => None,
     });
@@ -198,6 +202,33 @@ pub fn reload() {
 }
 
 static NOTIFY: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Из потока входа: есть результат.
+pub fn notify_account() {
+    let hwnd = NOTIFY.load(std::sync::atomic::Ordering::SeqCst) as HWND;
+    if !hwnd.is_null() {
+        unsafe { PostMessageW(hwnd, WM_ACCOUNT, 0, 0) };
+    }
+}
+
+/// Меню кнопки «Профиль».
+unsafe fn account_menu() {
+    let hwnd = PANEL.get() as HWND;
+    match crate::auth::account() {
+        None => match popup(hwnd, &[(1, "Войти через Google"), (2, "Войти через Steam")]) {
+            1 => crate::auth::login(crate::auth::Provider::Google),
+            2 => crate::auth::login(crate::auth::Provider::Steam),
+            _ => {}
+        },
+        Some(a) => {
+            let who = format!("{} ({})", a.name, a.provider).replace('&', "&&");
+            if popup(hwnd, &[(1, &who), (2, "Выйти")]) == 2 {
+                crate::auth::logout();
+                reload();
+            }
+        }
+    }
+}
 
 /// Из потока обновления: есть новости.
 pub fn notify_update() {
@@ -501,6 +532,17 @@ fn add_claude_button() {
     }
 }
 
+/// Один раз добавляет на панель кнопку профиля.
+fn add_account_button() {
+    if !read("sidebar_account_button.txt").is_empty() {
+        return;
+    }
+    write("sidebar_account_button.txt", "1");
+    if loaded().len() < items::MAX_ITEMS {
+        add_item(Item::new(Kind::Action, "account"));
+    }
+}
+
 /// Прямоугольник самой панели (без тени) на экране.
 pub unsafe fn panel_rect() -> RECT {
     let (s, t) = STATE.with_borrow(|st| (st.scale, st.t));
@@ -740,6 +782,7 @@ pub unsafe fn launch(item: &Item, at: RECT) {
             shell(&item.path);
         }
         Kind::Action if item.path == "feed" => notify::toggle(at),
+        Kind::Action if item.path == "account" => account_menu(),
         Kind::Action if item.path == "claude" => crate::claude::toggle(),
         Kind::Action => actions::run(&item.path),
         Kind::Group => {}
@@ -1183,6 +1226,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             update::check(false);
             0
         }
+        WM_ACCOUNT => {
+            if let Some(result) = crate::auth::take() {
+                reload();
+                let (text, icon) = match result {
+                    Ok(t) => (t, MB_ICONINFORMATION),
+                    Err(t) => (t, MB_ICONWARNING),
+                };
+                let flags = icon | MB_TOPMOST | MB_SETFOREGROUND;
+                MessageBoxW(null_mut(), wide(&text).as_ptr(), wide("Star Side Fence").as_ptr(), flags);
+            }
+            0
+        }
         WM_UPDATE => {
             update::handle();
             0
@@ -1335,6 +1390,7 @@ pub fn run() {
         SetTimer(hwnd, TIMER_FEED, 1000, None);
         add_feed_button();
         add_claude_button();
+        add_account_button();
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         notify::start();
 
