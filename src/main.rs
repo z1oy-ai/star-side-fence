@@ -84,6 +84,17 @@ fn main() {
         bg.draw_pixmap(x, y, p.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     };
 
+    // панель во всю высоту: две кнопки внизу
+    {
+        draw::layout(760.0, 1 << 4 | 1 << 5);
+        let faces: Vec<draw::Face> = vec![draw::Face::Glyph(0), draw::Face::Glyph(1), draw::Face::Glyph(2), draw::Face::Glyph(3), draw::Face::Line(4), draw::Face::Line(7)];
+        let pm = draw::render(S, &draw::Frame { glass: None, drop: None, round: 0.6, dock: Some(true), faces: &faces, t: 1.0, anim: Anim::Smooth, dark: true, star_anim: 1, star_idle: 0, phase: 0.0, badge: false, zoom: 0.14, step: 74.0, opacity: 1.0, hover: [0.0; draw::MAX], pressed: None });
+        let mut bg = canvas(pm.width() + 200, pm.height());
+        put(&mut bg, &pm, -(draw::PAD * S) as i32, 0);
+        bg.save_png("docs/tall.png").unwrap();
+        draw::layout(0.0, 0);
+    }
+
     let (w, h) = (1100, ph + 60);
     let mut banner = canvas(w, h);
     let frames = [

@@ -335,7 +335,7 @@ fn areas(w: f32, st: &State) -> Vec<(Hit, R)> {
     }
     if st.tab == 0 {
         v.extend(segments(w, 86.0, 3).enumerate().map(|(i, r)| (Hit::Theme(i), r)));
-        v.extend(segments(w, 166.0, 2).enumerate().map(|(i, r)| (Hit::Dock(i), r)));
+        v.extend(segments(w, 166.0, 3).enumerate().map(|(i, r)| (Hit::Dock(i), r)));
         v.extend(segments(w, 248.0, 4).enumerate().map(|(i, r)| (Hit::Anim(i), r)));
         v.extend(segments(w, 284.0, 4).take(3).enumerate().map(|(i, r)| (Hit::Anim(i + 4), r)));
         for s in crate::config::LOOK {
@@ -434,7 +434,10 @@ pub fn apply(c: &mut Config, hit: Hit) {
         Hit::Notify => c.notify = !c.notify,
         Hit::News => c.news = !c.news,
         Hit::Mode(i) => c.in_app = i == 1,
-        Hit::Dock(i) => c.dock = i == 1,
+        Hit::Dock(i) => {
+            c.dock = i > 0;
+            c.tall = i == 2;
+        }
         Hit::Material(i) => c.glass = i,
         Hit::Hide(i) => c.hide = i,
         _ => {}
@@ -1029,7 +1032,8 @@ fn look_tab(cv: &mut Canvas, w: f32, p: &Palette, c: &Config, hover: Option<Hit>
     let anim = ANIMS.iter().position(|a| *a == c.anim).unwrap_or(0);
     caption(cv, w, p, 390.0, "ПАНЕЛЬ");
     segmented(cv, w, p, 86.0, &["Тёмная", "Светлая", "Как в системе"], theme, hover, Hit::Theme);
-    segmented(cv, w, p, 166.0, &["Капсула", "У края экрана"], c.dock as usize, hover, Hit::Dock);
+    let style = if c.tall && c.dock { 2 } else { c.dock as usize };
+    segmented(cv, w, p, 166.0, &["Капсула", "У края", "Во всю высоту"], style, hover, Hit::Dock);
     track_box(cv, w, p, 244.0, 74.0);
     let grid: Vec<R> = segments(w, 248.0, 4).chain(segments(w, 284.0, 4).take(3)).collect();
     cells(cv, p, &grid, &["Плавная", "Пружина", "Каскад", "Нет", "Отскок", "Желе", "Сбоку"], anim, hover, Hit::Anim);
