@@ -42,7 +42,7 @@ $a = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 $y0 = 698
 [W]::SetCursorPos(30, $y0)|Out-Null; Start-Sleep -Milliseconds 300
 [W]::mouse_event(2,0,0,0,0)
-foreach($i in 1..10){ [W]::SetCursorPos(30, $y0 - [int](200*$i/10))|Out-Null; [W]::mouse_event(1,0,0,0,0); Start-Sleep -Milliseconds 60 }
+foreach($i in 1..10){ [W]::SetCursorPos(30, $y0 - [int](320*$i/10))|Out-Null; [W]::mouse_event(1,0,0,0,0); Start-Sleep -Milliseconds 60 }
 [W]::mouse_event(4,0,0,0,0)
 Start-Sleep 1
 Rect "after drag"

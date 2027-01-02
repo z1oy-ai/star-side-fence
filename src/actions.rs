@@ -1,6 +1,5 @@
 //! Готовые действия: (ключ, название, значок из набора).
-pub const ACTIONS: [(&str, &str, usize); 18] = [
-    ("app_settings", "Настройки панели", 7),
+pub const ACTIONS: [(&str, &str, usize); 17] = [
     ("account", "Профиль", 4),
     ("claude", "Чат Claude", crate::glyphs::AI_CHAT),
     ("feed", "Уведомления и новости", 17),
