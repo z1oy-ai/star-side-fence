@@ -62,6 +62,8 @@ pub struct Config {
     pub notify: bool,     // показывать уведомления Windows
     pub news: bool,       // скидки и новости при запуске
     pub dock: bool,   // стиль «у края экрана»
+    pub tall: bool,   // у края и во всю высоту
+    pub length: f32,  // высота такой панели, % экрана
     pub round: f32,   // скругление, %
     pub glass: usize, // 0 градиент, 1 матовое, 2 прозрачное, 3 размытие
     pub blur: f32,
@@ -89,6 +91,8 @@ impl Default for Config {
             hide: 2,
             in_app: false,
             dock: false,
+            tall: false,
+            length: 100.0,
             round: 100.0,
             glass: 0,
             blur: 50.0,
@@ -148,6 +152,7 @@ impl Config {
             "theme={theme}\nanim={anim}\nstar_anim={}\nstar_idle={}\nin_app={}\ndock={}\n",
             self.star_anim, self.star_idle, self.in_app as u8, self.dock as u8
         );
+        out += &format!("tall={}\nlength={}\n", self.tall as u8, self.length);
         out += &format!("glass={}\ncover={}\nnotify={}\nnews={}\n", self.glass, self.hide, self.notify as u8, self.news as u8);
         for s in SLIDERS {
             out += &format!("{}={}\n", s.key(), self.get(s));
@@ -174,6 +179,8 @@ impl Config {
                 "news" => c.news = v != 0.0,
                 "cover" => c.hide = (v as usize).min(2),
                 "dock" => c.dock = v != 0.0,
+                "tall" => c.tall = v != 0.0,
+                "length" => c.length = v.clamp(35.0, 100.0),
                 "glass" => c.glass = (v as usize).min(3),
                 _ => {
                     if let Some(s) = SLIDERS.into_iter().find(|s| s.key() == key) {
