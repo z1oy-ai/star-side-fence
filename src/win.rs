@@ -28,6 +28,8 @@ const TIMER_UPDATE: usize = 4;
 const TIMER_FEED: usize = 6; // уведомления и новости
 const WM_UPDATE: u32 = WM_APP + 2;
 const TIMER_HIDE: usize = 5;
+const WM_ACCOUNT: u32 = WM_APP + 4;
+const WM_ADD_GEAR: u32 = WM_APP + 5;
 const BASE_SIZE: f32 = 0.75; // «100%» на ползунке
 
 #[derive(Default)]
@@ -53,6 +55,7 @@ thread_local! {
     static CONFIG: Cell<Option<Config>> = const { Cell::new(None) };
     static PANEL: Cell<isize> = const { Cell::new(0) };
     static START: Cell<Option<Instant>> = const { Cell::new(None) };
+    static RESIZING: Cell<bool> = const { Cell::new(false) };
     static MENU: Cell<bool> = const { Cell::new(false) };
     static MANUAL: Cell<bool> = const { Cell::new(false) }; // спрятана из трея
     static SHOW_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) }; // показана из трея
@@ -81,6 +84,9 @@ fn load(item: Item) -> Loaded {
     let image = custom.or_else(|| match item.kind {
         Kind::File if item.glyph().is_none() => {
             shell::load_image(&item.path).or_else(|| shell::system_icon(&item.path, false, 64))
+        }
+        Kind::Action if item.path == "account" && item.glyph().is_none() => {
+            data_file(crate::auth::AVATAR).and_then(|f| shell::load_image(&f.to_string_lossy()))
         }
         _ => None,
     });
@@ -199,6 +205,33 @@ pub fn reload() {
 
 static NOTIFY: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
+/// Из потока входа: есть результат.
+pub fn notify_account() {
+    let hwnd = NOTIFY.load(std::sync::atomic::Ordering::SeqCst) as HWND;
+    if !hwnd.is_null() {
+        unsafe { PostMessageW(hwnd, WM_ACCOUNT, 0, 0) };
+    }
+}
+
+/// Меню кнопки «Профиль».
+unsafe fn account_menu() {
+    let hwnd = PANEL.get() as HWND;
+    match crate::auth::account() {
+        None => match popup(hwnd, &[(1, "Войти через Google"), (2, "Войти через Steam")]) {
+            1 => crate::auth::login(crate::auth::Provider::Google),
+            2 => crate::auth::login(crate::auth::Provider::Steam),
+            _ => {}
+        },
+        Some(a) => {
+            let who = format!("{} ({})", a.name, a.provider).replace('&', "&&");
+            if popup(hwnd, &[(1, &who), (2, "Выйти")]) == 2 {
+                crate::auth::logout();
+                reload();
+            }
+        }
+    }
+}
+
 /// Из потока обновления: есть новости.
 pub fn notify_update() {
     let hwnd = NOTIFY.load(std::sync::atomic::Ordering::SeqCst) as HWND;
@@ -312,6 +345,60 @@ pub fn set_config(c: Config, save: bool) {
     });
     if let Some((x, y)) = target {
         unsafe { place(hwnd, x, y) };
+    }
+    // высокой панели нужна своя кнопка настроек внизу; добавляем один раз, после выхода отсюда
+    if c.tall && read("sidebar_gear.txt").is_empty() {
+        unsafe { PostMessageW(hwnd, WM_ADD_GEAR, 0, 0) };
+    }
+}
+
+/// Раскладка высокой панели под рабочую область монитора.
+unsafe fn relayout(monitor: HMONITOR, scale: f32) {
+    let c = config();
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    if !(c.dock && c.tall) || GetMonitorInfoW(monitor, &mut mi) == 0 {
+        draw::layout(0.0, 0);
+        return;
+    }
+    let work = (mi.rcWork.bottom - mi.rcWork.top) as f32;
+    let tall = work * c.length / 100.0 / scale - draw::PAD * 2.0;
+    let pinned = loaded()
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.item.kind == Kind::Action && (l.item.path == "account" || l.item.path == "app_settings"))
+        .fold(0u64, |mask, (i, _)| mask | 1 << (i + 1).min(63));
+    draw::layout(tall.floor(), pinned);
+}
+
+/// Курсор на нижнем конце раскрытой высокой панели (координаты клиентской области).
+fn on_grip(st: &State, lp: LPARAM) -> bool {
+    let c = config();
+    if !(c.dock && c.tall && st.open && st.t >= 1.0) {
+        return false;
+    }
+    let x = (lp & 0xffff) as i16 as f32 / st.scale;
+    let y = ((lp >> 16) & 0xffff) as i16 as f32 / st.scale;
+    let end = draw::PAD + draw::h_open(count(), c.spacing);
+    (draw::PAD..draw::PAD + draw::W).contains(&x) && (end - 14.0..end + 6.0).contains(&y)
+}
+
+/// Тянут за конец: новая высота по положению курсора.
+unsafe fn resize_to(cursor_y: i32) {
+    let hwnd = PANEL.get() as HWND;
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
+        return;
+    }
+    let work = mi.rcWork;
+    // панель стоит по центру, поэтому конец уходит от середины на половину высоты
+    let half = cursor_y - (work.top + work.bottom) / 2;
+    let mut c = config();
+    let length = (200.0 * half as f32 / (work.bottom - work.top) as f32).clamp(35.0, 100.0).round();
+    if length != c.length {
+        c.length = length;
+        set_config(c, false);
     }
 }
 
@@ -501,6 +588,17 @@ fn add_claude_button() {
     }
 }
 
+/// Один раз добавляет на панель кнопку профиля.
+fn add_account_button() {
+    if !read("sidebar_account_button.txt").is_empty() {
+        return;
+    }
+    write("sidebar_account_button.txt", "1");
+    if loaded().len() < items::MAX_ITEMS {
+        add_item(Item::new(Kind::Action, "account"));
+    }
+}
+
 /// Прямоугольник самой панели (без тени) на экране.
 pub unsafe fn panel_rect() -> RECT {
     let (s, t) = STATE.with_borrow(|st| (st.scale, st.t));
@@ -584,7 +682,10 @@ unsafe fn effects(hwnd: HWND) -> bool {
         let want = if near && k > 0.0 {
             let x = (px - nx) * 0.3 + (nx - (left + right) / 2.0) * 0.2;
             let y = (py - ny) * 0.3;
-            (if c.dock { 0.0 } else { (x * k * 2.0).clamp(-limit, limit) }, (y * k * 2.0).clamp(-limit, limit))
+            (
+                if c.dock { 0.0 } else { (x * k * 2.0).clamp(-limit, limit) },
+                if c.dock && c.tall { 0.0 } else { (y * k * 2.0).clamp(-limit, limit) },
+            )
         } else {
             (0.0, 0.0)
         };
@@ -656,6 +757,8 @@ unsafe fn panel_scale(hwnd: HWND) -> f32 {
     if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
         return want;
     }
+    // по кнопкам, а не по высоте панели: иначе «во всю высоту» уменьшала бы саму себя
+    draw::layout(0.0, 0);
     let need = draw::size(1.0, count(), config().spacing).1 as f32;
     want.min((mi.rcWork.bottom - mi.rcWork.top) as f32 / need)
 }
@@ -740,6 +843,8 @@ pub unsafe fn launch(item: &Item, at: RECT) {
             shell(&item.path);
         }
         Kind::Action if item.path == "feed" => notify::toggle(at),
+        Kind::Action if item.path == "account" => account_menu(),
+        Kind::Action if item.path == "app_settings" => settings::open(),
         Kind::Action if item.path == "claude" => crate::claude::toggle(),
         Kind::Action => actions::run(&item.path),
         Kind::Group => {}
@@ -775,15 +880,23 @@ fn load_pos() -> Option<(i32, i32)> {
 
 /// Держит раскрытую панель целиком в рабочей области ближайшего монитора.
 unsafe fn clamp(x: i32, y: i32, scale: f32) -> (i32, i32) {
-    let (w, h) = draw::size(scale, count(), config().spacing);
     let mon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+    relayout(mon, scale);
+    let (w, h) = draw::size(scale, count(), config().spacing);
     let mut mi: MONITORINFO = std::mem::zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     if GetMonitorInfoW(mon, &mut mi) == 0 {
         return (x, y);
     }
     let r = mi.rcWork;
-    let y = y.min(r.bottom - h as i32).max(r.top);
+    let c = config();
+    let y = if c.dock && c.tall {
+        // высокая панель стоит по центру экрана
+        let body = (draw::h_open(count(), c.spacing) + draw::PAD * 2.0) * scale;
+        r.top + ((r.bottom - r.top - body as i32) / 2).max(0)
+    } else {
+        y.min(r.bottom - h as i32).max(r.top)
+    };
     if config().dock {
         // прилипаем к тому краю, к которому панель ближе
         let left = x + (w as i32) / 2 < (r.left + r.right) / 2;
@@ -821,6 +934,7 @@ pub unsafe fn bitmap(pm: &tiny_skia::Pixmap) -> Option<(HDC, HBITMAP, HGDIOBJ)> 
 
 unsafe fn repaint(hwnd: HWND, st: &State) {
     let c = config();
+    relayout(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), st.scale);
     let all = loaded();
     let (icon, image) = star();
     let own = icon.strip_prefix("glyph:").and_then(|n| n.parse().ok()).map(draw::Face::Line);
@@ -1043,6 +1157,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             GetWindowRect(hwnd, &mut rect);
             let base = BASE.get();
             SetCapture(hwnd);
+            if STATE.with_borrow(|st| button_at(st, lp).is_none() && on_grip(st, lp)) {
+                RESIZING.set(true);
+                return 0;
+            }
             STATE.with_borrow_mut(|st| {
                 st.pressed = button_at(st, lp);
                 st.drag_from = Some((cursor, POINT { x: base.0, y: base.1 }));
@@ -1061,6 +1179,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             TrackMouseEvent(&mut track);
             let mut cursor = POINT { x: 0, y: 0 };
             GetCursorPos(&mut cursor);
+            if RESIZING.get() {
+                SetCursor(LoadCursorW(null_mut(), IDC_SIZENS));
+                resize_to(cursor.y);
+                return 0;
+            }
             let mut return_tip = None;
             let target = STATE.with_borrow_mut(|st| {
                 if let Some((from, win)) = st.drag_from {
@@ -1099,6 +1222,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 } else {
                     KillTimer(hwnd, TIMER_HOVER);
                     show_tip(hwnd, hover);
+                }
+            }
+            0
+        }
+        WM_SETCURSOR if (lp & 0xffff) as u32 == HTCLIENT => {
+            let mut p = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut p);
+            ScreenToClient(hwnd, &mut p);
+            let at = ((p.y as u32) << 16 | (p.x as u32 & 0xffff)) as LPARAM;
+            if STATE.with_borrow(|st| button_at(st, at).is_none() && on_grip(st, at)) {
+                SetCursor(LoadCursorW(null_mut(), IDC_SIZENS));
+                1
+            } else {
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+        }
+        WM_LBUTTONUP if RESIZING.get() => {
+            RESIZING.set(false);
+            ReleaseCapture();
+            set_config(config(), true);
+            0
+        }
+        WM_ADD_GEAR => {
+            if read("sidebar_gear.txt").is_empty() {
+                write("sidebar_gear.txt", "1");
+                if loaded().len() < items::MAX_ITEMS {
+                    add_item(Item::new(Kind::Action, "app_settings"));
                 }
             }
             0
@@ -1181,6 +1331,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // первый раз — вскоре после запуска, дальше раз в 6 часов
             SetTimer(hwnd, TIMER_UPDATE, 6 * 60 * 60 * 1000, None);
             update::check(false);
+            0
+        }
+        WM_ACCOUNT => {
+            if let Some(result) = crate::auth::take() {
+                reload();
+                let (text, icon) = match result {
+                    Ok(t) => (t, MB_ICONINFORMATION),
+                    Err(t) => (t, MB_ICONWARNING),
+                };
+                let flags = icon | MB_TOPMOST | MB_SETFOREGROUND;
+                MessageBoxW(null_mut(), wide(&text).as_ptr(), wide("Star Side Fence").as_ptr(), flags);
+            }
             0
         }
         WM_UPDATE => {
@@ -1335,6 +1497,7 @@ pub fn run() {
         SetTimer(hwnd, TIMER_FEED, 1000, None);
         add_feed_button();
         add_claude_button();
+        add_account_button();
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         notify::start();
 

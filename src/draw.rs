@@ -12,11 +12,47 @@ pub const BTN_R: f32 = 28.0;
 
 /// `step` — расстояние между центрами кнопок.
 pub fn center(i: usize, step: f32) -> (f32, f32) {
-    (PAD + W / 2.0, PAD + H_CLOSED / 2.0 + step * i as f32)
+    let (tall, pinned) = LAYOUT.get();
+    let top = PAD + H_CLOSED / 2.0;
+    if tall <= 0.0 {
+        return (PAD + W / 2.0, top + step * i as f32);
+    }
+    let bit = 1u64 << i.min(63);
+    let before = (pinned & (bit - 1)).count_ones() as usize;
+    let y = if pinned & bit != 0 {
+        // прижатые стоят у нижнего конца в том же порядке
+        let after = pinned.count_ones() as usize - before - 1;
+        PAD + tall - H_CLOSED / 2.0 - GRIP - step * after as f32
+    } else {
+        top + step * (i - before) as f32
+    };
+    (PAD + W / 2.0, y)
+}
+
+pub const GRIP: f32 = 10.0; // место под «ручку» на нижнем конце высокой панели
+
+thread_local! {
+    /// (высота панели «во всю высоту» или 0, какие кнопки прижаты вниз — по битам)
+    static LAYOUT: std::cell::Cell<(f32, u64)> = const { std::cell::Cell::new((0.0, 0)) };
+}
+
+/// Задаёт раскладку высокой панели; `tall = 0` — обычная.
+pub fn layout(tall: f32, pinned: u64) {
+    LAYOUT.set((tall, pinned));
+}
+
+/// Высота, которой хватает всем кнопкам.
+pub fn content(n: usize, step: f32) -> f32 {
+    H_CLOSED + step * (n - 1) as f32
 }
 
 pub fn h_open(n: usize, step: f32) -> f32 {
-    H_CLOSED + step * (n - 1) as f32
+    let tall = LAYOUT.get().0;
+    if tall <= 0.0 {
+        content(n, step)
+    } else {
+        tall.max(content(n, step) + GRIP * 2.0)
+    }
 }
 
 const EXTRA: f32 = 30.0; // запас снизу под «пружину»
@@ -342,6 +378,11 @@ pub fn render(s: f32, f: &Frame) -> Pixmap {
         };
         let edge = rrect(PAD + 0.75, PAD + 0.75, W - 1.5, h - 1.5, radius.max(0.5)).transform(ts).unwrap();
         stroke(&mut pm, &edge, &vgrad(PAD * s, (PAD + h) * s, rim_stops), 1.0 * s, Transform::identity());
+    }
+    // ручка на конце высокой панели: за неё тянут, чтобы изменить высоту
+    if LAYOUT.get().0 > 0.0 && f.t >= 1.0 {
+        let c = if f.dock.is_some() && !f.dark && f.glass.is_none() { solid(60, 55, 80, 90) } else { solid(255, 255, 255, 90) };
+        fill(&mut pm, &rrect(PAD + W / 2.0 - 11.0, PAD + h - 7.0, 22.0, 3.0, 1.5), &c, ts);
     }
     // цвет значков на однотонной панели у края
     let flat = f.dock.is_some() || f.glass.is_some();
